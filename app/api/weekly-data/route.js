@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
-import { unstable_cache } from 'next/cache';
+import { unstable_cache, revalidateTag } from 'next/cache';
 import YahooFinance from 'yahoo-finance2';
 
 const yahooFinance = new YahooFinance();
@@ -213,8 +213,42 @@ const getWeeklyData = unstable_cache(computeWeeklyDataRaw, ['weekly-data-v2'], {
   revalidate: FALLBACK_REVALIDATE_SECONDS,
 });
 
-export async function GET() {
+// 수동 새로고침(?refresh=1) 연타 방지: 같은 서버 인스턴스 기준 1분에 한 번만 실제로 다시 계산합니다.
+const REFRESH_COOLDOWN_MS = 60 * 1000;
+let lastRefreshAt = 0;
+
+// 새로 계산한 결과가 정상인지 확인(가격을 못 받아온 종목이 절반 넘으면 야후 접속 문제로 보고 실패 처리)
+function looksValid(data) {
+  const rows = [...data.indices, ...data.sectors, ...data.topCompanies, ...data.monthlyFormula];
+  if (rows.length === 0) return false;
+  const withPrice = rows.filter((r) => typeof r.price === 'number').length;
+  return withPrice / rows.length >= 0.5;
+}
+
+// 사용법: /api/weekly-data            → 캐시된 데이터(매주 토요일 크론이 갱신)
+//        /api/weekly-data?refresh=1   → 지금 시점으로 다시 계산해서 받아옴(+ 캐시도 만료시켜 다음 조회부터 최신 반영)
+export async function GET(request) {
+  const refresh = new URL(request.url).searchParams.get('refresh') === '1';
+
   try {
+    if (refresh) {
+      const now = Date.now();
+      if (now - lastRefreshAt < REFRESH_COOLDOWN_MS) {
+        const cached = await getWeeklyData();
+        return NextResponse.json({ ...cached, throttled: true });
+      }
+      lastRefreshAt = now;
+
+      // 캐시를 거치지 않고 바로 새로 계산 → 정상일 때만 기존 캐시를 만료시킴(야후 오류 시 기존 데이터 보존)
+      const fresh = await computeWeeklyDataRaw();
+      if (!looksValid(fresh)) {
+        lastRefreshAt = 0;
+        return NextResponse.json({ error: '최신 데이터를 받아오지 못했어요. 잠시 후 다시 시도해 주세요.' }, { status: 502 });
+      }
+      revalidateTag(CACHE_TAG); // 다음 일반 조회 때 새로 계산해 캐시에 저장됨
+      return NextResponse.json({ ...fresh, refreshed: true });
+    }
+
     const data = await getWeeklyData();
     return NextResponse.json(data);
   } catch (error) {

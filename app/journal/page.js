@@ -197,6 +197,8 @@ export default function JournalPage() {
   const [weeklyData, setWeeklyData] = useState(null);
   const [weeklyLoading, setWeeklyLoading] = useState(false);
   const [weeklyError, setWeeklyError] = useState(null);
+  const [weeklyRefreshing, setWeeklyRefreshing] = useState(false);
+  const [weeklyRefreshMsg, setWeeklyRefreshMsg] = useState('');
 
   // ===== AI 뉴스 흐름 프롬프트 카드 상태 =====
   const [promptCompany, setPromptCompany] = useState('');
@@ -287,6 +289,26 @@ export default function JournalPage() {
         setWeeklyLoading(false);
       });
   }, [activeTab, weeklyData, weeklyLoading]);
+
+  // 원하는 시점에 최신 가격으로 다시 계산해서 받아오기 (매주 토요일 자동 갱신과는 별개)
+  const handleWeeklyRefresh = () => {
+    if (weeklyRefreshing) return;
+    setWeeklyRefreshing(true);
+    setWeeklyRefreshMsg('');
+    fetch('/api/weekly-data?refresh=1')
+      .then(res => res.json())
+      .then(data => {
+        if (data && data.error) {
+          setWeeklyRefreshMsg(data.error);
+        } else {
+          setWeeklyData(data);
+          setWeeklyError(null);
+          if (data.throttled) setWeeklyRefreshMsg('방금 갱신했어요. 1분 뒤에 다시 눌러 주세요.');
+        }
+      })
+      .catch(err => setWeeklyRefreshMsg(err?.message || '네트워크 오류가 발생했습니다.'))
+      .finally(() => setWeeklyRefreshing(false));
+  };
 
   const handleChange = (field, value) => setForm(prev => ({ ...prev, [field]: value }));
 
@@ -1027,13 +1049,23 @@ export default function JournalPage() {
               <span className="text-[10px] tracking-widest font-black text-emerald-300 uppercase">Weekly Market Snapshot</span>
               <h2 className="text-xl md:text-2xl font-black">📊 주간데이터</h2>
               <p className="text-xs md:text-sm text-emerald-100 opacity-80 mt-1">
-                주요 지수 · 섹터 · S&amp;P500 상위 기업의 흐름을 한눈에 봐요. 매주 토요일 자동으로 갱신돼요.
+                주요 지수 · 섹터 · S&amp;P500 상위 기업의 흐름을 한눈에 봐요. 매주 토요일 자동으로 갱신되고, 아래 버튼으로 원할 때 바로 새로 받아올 수 있어요.
               </p>
-              {weeklyData?.updatedAt && (
-                <p className="text-[10px] text-emerald-200 opacity-70">
-                  마지막 갱신: {new Date(weeklyData.updatedAt).toLocaleString('ko-KR')}
-                </p>
-              )}
+              <div className="flex flex-wrap items-center gap-3 mt-1">
+                {weeklyData?.updatedAt && (
+                  <p className="text-[10px] text-emerald-200 opacity-70">
+                    마지막 갱신: {new Date(weeklyData.updatedAt).toLocaleString('ko-KR')}
+                  </p>
+                )}
+                <button
+                  onClick={handleWeeklyRefresh}
+                  disabled={weeklyRefreshing || weeklyLoading}
+                  className="rounded-full bg-white/15 hover:bg-white/25 border border-white/30 px-3 py-1 text-[11px] font-bold text-white transition disabled:opacity-60"
+                >
+                  {weeklyRefreshing ? '불러오는 중… (10~30초)' : '🔄 지금 새로고침'}
+                </button>
+                {weeklyRefreshMsg && <span className="text-[11px] text-amber-200">{weeklyRefreshMsg}</span>}
+              </div>
             </div>
 
             {weeklyLoading && (
