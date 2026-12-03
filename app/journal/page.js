@@ -310,6 +310,14 @@ export default function JournalPage() {
       .finally(() => setWeeklyRefreshing(false));
   };
 
+  // 메인 화면에서 /journal?tab=weekly 로 들어오면 해당 탭을 바로 열어줌
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (['journal', 'checklist', 'weekly', 'screener'].includes(tab)) {
+      Promise.resolve().then(() => setActiveTab(tab));
+    }
+  }, []);
+
   const handleChange = (field, value) => setForm(prev => ({ ...prev, [field]: value }));
 
   const resetForm = () => {
@@ -1078,10 +1086,10 @@ export default function JournalPage() {
 
             {weeklyData && (
               <>
-                <WeeklyDataTable title="월300 투자 공식" rows={weeklyData.monthlyFormula} priceDecimals={0} showCagr />
                 <WeeklyDataTable title="주요 지수" rows={weeklyData.indices} showCagr />
                 <WeeklyDataTable title="주요 섹터" rows={weeklyData.sectors} showCagr />
                 <WeeklyDataTable title="S&P500 상위 기업" rows={weeklyData.topCompanies} />
+                <WeeklyDataTable title="월300 투자 공식" rows={weeklyData.monthlyFormula} priceDecimals={0} showCagr />
               </>
             )}
           </div>

@@ -17,6 +17,7 @@ const INDEX_LIST = [
   { symbol: '^NDX', label: '나스닥100' },
   { symbol: '^DJI', label: '다우지수' },
   { symbol: 'QLD', label: 'QLD' },
+  { symbol: 'SOXL', label: 'SOXL' },
   { symbol: 'VOOG', label: 'S&P500 성장' },
   { symbol: 'VOOV', label: 'S&P500 가치' },
   { symbol: '^VIX', label: '변동성지수' },
@@ -208,7 +209,7 @@ async function computeWeeklyDataRaw() {
   return { indices, sectors, topCompanies, monthlyFormula, updatedAt: new Date().toISOString() };
 }
 
-const getWeeklyData = unstable_cache(computeWeeklyDataRaw, ['weekly-data-v2'], {
+const getWeeklyData = unstable_cache(computeWeeklyDataRaw, ['weekly-data-v3'], {
   tags: [CACHE_TAG],
   revalidate: FALLBACK_REVALIDATE_SECONDS,
 });

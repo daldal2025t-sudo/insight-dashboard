@@ -241,7 +241,7 @@ function StockTicker() {
       <div>
         <div className="bg-gray-500 text-white px-4 py-2 flex justify-between items-center rounded-t-xl">
           <h2 className="text-sm md:text-base font-bold tracking-tight">글로벌 핵심 증시 (선물/현물 듀얼)</h2>
-          <button onClick={fetchStocks} className="text-xs bg-gray-600 hover:bg-gray-700 px-3 py-1.5 rounded-md transition flex items-center gap-1">↻ 다시 로딩</button>
+          <Link href="/journal?tab=weekly" className="text-xs bg-gray-600 hover:bg-gray-700 px-3 py-1.5 rounded-md transition flex items-center gap-1">📊 주간데이터 →</Link>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 border-x border-b border-gray-200 rounded-b-xl overflow-hidden">
           {line1Stocks.map((stock, index) => renderItem(stock, index))}
