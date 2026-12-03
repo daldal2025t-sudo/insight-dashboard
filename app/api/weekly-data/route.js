@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { unstable_cache, revalidateTag } from 'next/cache';
 import YahooFinance from 'yahoo-finance2';
+import { SECTOR_ETFS } from '../../lib/sectors';
 
 const yahooFinance = new YahooFinance();
 
@@ -26,19 +27,8 @@ const INDEX_LIST = [
   { symbol: 'TLT', label: '장기채권' },
 ];
 
-const SECTOR_LIST = [
-  { symbol: 'XLK', label: '정보기술' },
-  { symbol: 'XLV', label: '헬스케어' },
-  { symbol: 'XLY', label: '순환소비재' },
-  { symbol: 'XLF', label: '금융' },
-  { symbol: 'XLP', label: '필수소비재' },
-  { symbol: 'XLC', label: '커뮤니케이션' },
-  { symbol: 'XLE', label: '에너지' },
-  { symbol: 'XLI', label: '산업재' },
-  { symbol: 'XLB', label: '기초소재' },
-  { symbol: 'XLU', label: '유틸리티' },
-  { symbol: 'XLRE', label: '부동산' },
-];
+// 섹터 이름·순서는 리밸런싱 탭과 같게 app/lib/sectors.js 한 곳에서 관리합니다.
+const SECTOR_LIST = SECTOR_ETFS;
 
 const TOP_COMPANY_LIST = [
   { symbol: 'MSFT', label: '마이크로소프트' },
@@ -209,7 +199,7 @@ async function computeWeeklyDataRaw() {
   return { indices, sectors, topCompanies, monthlyFormula, updatedAt: new Date().toISOString() };
 }
 
-const getWeeklyData = unstable_cache(computeWeeklyDataRaw, ['weekly-data-v3'], {
+const getWeeklyData = unstable_cache(computeWeeklyDataRaw, ['weekly-data-v4'], {
   tags: [CACHE_TAG],
   revalidate: FALLBACK_REVALIDATE_SECONDS,
 });

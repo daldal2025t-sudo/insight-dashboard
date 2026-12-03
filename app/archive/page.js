@@ -66,6 +66,9 @@ export default function ArchivePage() {
   const [sectorPerfLoading, setSectorPerfLoading] = useState(false);
   const [sectorPerfError, setSectorPerfError] = useState(null);
   const [sectorBenchmark, setSectorBenchmark] = useState(null);
+  const [sectorUpdatedAt, setSectorUpdatedAt] = useState(null);
+  const [sectorRefreshing, setSectorRefreshing] = useState(false);
+  const [sectorRefreshMsg, setSectorRefreshMsg] = useState('');
 
   // 🧾 리밸런싱 계산기 (적립식/거치식) 입력값. ''이면 "확대−축소" 표에서 자동 선택.
   const [calcMode, setCalcMode] = useState('dca');
@@ -144,6 +147,7 @@ export default function ArchivePage() {
         if (Array.isArray(data?.sectors)) {
           setSectorPerf(data.sectors);
           setSectorBenchmark(data.benchmark || null);
+          setSectorUpdatedAt(data.updatedAt || null);
         } else {
           setSectorPerfError((data && data.error) || '알 수 없는 형식의 응답을 받았습니다.');
         }
@@ -155,6 +159,28 @@ export default function ArchivePage() {
         setSectorPerfLoading(false);
       });
   }, [activeTab, sectorPerf, sectorPerfLoading]);
+
+  // 원하는 시점에 섹터별 수익률을 최신 가격으로 다시 계산해서 받아오기 (7일 자동 갱신과는 별개)
+  const handleSectorRefresh = () => {
+    if (sectorRefreshing) return;
+    setSectorRefreshing(true);
+    setSectorRefreshMsg('');
+    fetch('/api/sector-performance?refresh=1')
+      .then(res => res.json())
+      .then(data => {
+        if (Array.isArray(data?.sectors)) {
+          setSectorPerf(data.sectors);
+          setSectorBenchmark(data.benchmark || null);
+          setSectorUpdatedAt(data.updatedAt || null);
+          setSectorPerfError(null);
+          if (data.throttled) setSectorRefreshMsg('방금 갱신했어요. 1분 뒤에 다시 눌러 주세요.');
+        } else {
+          setSectorRefreshMsg((data && data.error) || '알 수 없는 형식의 응답을 받았습니다.');
+        }
+      })
+      .catch(err => setSectorRefreshMsg(err?.message || '네트워크 오류가 발생했습니다.'))
+      .finally(() => setSectorRefreshing(false));
+  };
 
   const handleWeightChange = (tab, code, textValue) => {
     const updatedTabList = tabLists[tab].map(item => item.code === code ? { ...item, weight: textValue } : item);
@@ -726,10 +752,23 @@ export default function ArchivePage() {
           {activeTab === 'rebalance' && (
             <div className="flex flex-col gap-6">
               <div className="bg-white p-4 md:p-6 rounded-2xl shadow-sm border border-gray-100">
-                <h3 className="font-black text-gray-900 text-sm md:text-base mb-1">📊 1단계. 단·장기 성과차 (미국 섹터별 ETF, 7일마다 갱신)</h3>
-                <p className="text-[11px] text-gray-400 font-medium mb-4 break-keep">
+                <h3 className="font-black text-gray-900 text-sm md:text-base mb-1">📊 1단계. 단·장기 성과차 (미국 섹터별 ETF, 7일마다 자동 갱신)</h3>
+                <p className="text-[11px] text-gray-400 font-medium mb-3 break-keep">
                   결과값이 양수 = 단기 성과 &gt; 장기 성과 = 단기 성과가 과열된 것이니 비중을 줄여야 해요. 1년−10년 값이 가장 큰 3개가 축소 후보, 가장 작은 3개가 확대 후보예요.
                 </p>
+                <div className="flex flex-wrap items-center gap-3 mb-4">
+                  {sectorUpdatedAt && (
+                    <span className="text-[11px] text-gray-400 font-medium">마지막 갱신: {new Date(sectorUpdatedAt).toLocaleString('ko-KR')}</span>
+                  )}
+                  <button
+                    onClick={handleSectorRefresh}
+                    disabled={sectorRefreshing || sectorPerfLoading}
+                    className="rounded-full bg-gray-900 hover:bg-gray-700 px-3 py-1 text-[11px] font-bold text-white transition disabled:opacity-60"
+                  >
+                    {sectorRefreshing ? '불러오는 중… (10~30초)' : '🔄 지금 새로고침'}
+                  </button>
+                  {sectorRefreshMsg && <span className="text-[11px] font-bold text-red-500">{sectorRefreshMsg}</span>}
+                </div>
 
                 {sectorPerfLoading && (
                   <div className="text-center py-8 text-gray-400 font-bold text-sm">섹터별 수익률 데이터를 불러오는 중... ⏳</div>
