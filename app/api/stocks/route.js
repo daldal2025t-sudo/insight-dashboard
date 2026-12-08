@@ -247,7 +247,20 @@ export async function GET(request) {
 
   const results = await Promise.all(symbols.map(fetchData));
   if (debugMode) {
-    return NextResponse.json({ debug: results.filter((r) => r.debug).map((r) => r.debug), serverTime: new Date().toISOString() });
+    // 진단용: yahoo-finance2 quote 응답에 오버나이트 가격 필드가 숨어 있는지 확인
+    let quoteProbe = null;
+    try {
+      const { default: YahooFinance } = await import('yahoo-finance2');
+      const yf = new YahooFinance();
+      const q = await yf.quote('SPY', {}, { validateResult: false });
+      quoteProbe = {
+        keys: Object.keys(q),
+        picked: Object.fromEntries(Object.entries(q).filter(([k]) => /overnight|marketstate|premarket|postmarket|regularMarketPrice|regularMarketTime/i.test(k))),
+      };
+    } catch (e) {
+      quoteProbe = { error: String((e && e.message) || e) };
+    }
+    return NextResponse.json({ debug: results.filter((r) => r.debug).map((r) => r.debug), quoteProbe, serverTime: new Date().toISOString() });
   }
   return NextResponse.json(results);
 }
