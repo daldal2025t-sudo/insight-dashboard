@@ -240,6 +240,70 @@ export function readHiddenIds() {
   } catch (e) { return []; }
 }
 
+// ===== 지금 미국/한국 증시가 어느 세션인지 (메인 화면 세션 표시줄용) =====
+// 미국: 정규장 09:30~16:00 ET, 프리마켓 04:00~09:30, 애프터마켓 16:00~20:00,
+//       오버나이트(2026-12-06부터 거래소 23/5 거래) 21:00~04:00 ET 일~목 저녁 → 월~금 새벽, 20:00~21:00은 월~목 점검 중단.
+//       휴장일(MARKET_HOLIDAYS)에는 전체 휴장, 조기마감일은 13:00 마감·17:00까지 애프터.
+// 한국: 평일 09:00~15:30 정규장(한국 공휴일은 반영하지 않음).
+const ET_CLOCK = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const KST_HM = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const KST_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const CLOSED_DATES = new Set(MARKET_HOLIDAYS.filter(([, , kind]) => kind === 'closed').map(([d]) => d));
+const EARLY_DATES = new Set(MARKET_HOLIDAYS.filter(([, , kind]) => kind === 'early').map(([d]) => d));
+
+function isoAdd(iso, n) {
+  return new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) + n)).toISOString().slice(0, 10);
+}
+function weekdayIdx(iso) {
+  return new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10))).getUTCDay(); // 0=일
+}
+function isTradingDate(iso) {
+  const w = weekdayIdx(iso);
+  return w >= 1 && w <= 5 && !CLOSED_DATES.has(iso);
+}
+
+// 반환: { key: 'overnight'|'pre'|'regular'|'post'|'break'|'closed', label, endKst: 'HH:mm' | null }
+export function getUsSession(now = new Date()) {
+  const p = Object.fromEntries(ET_CLOCK.formatToParts(now).map((x) => [x.type, x.value]));
+  const date = `${p.year}-${p.month}-${p.day}`;
+  const mins = Number(p.hour) * 60 + Number(p.minute);
+  const wd = weekdayIdx(date);
+  const trading = isTradingDate(date);
+  const early = EARLY_DATES.has(date);
+  const regEnd = early ? 13 * 60 : 16 * 60;
+  const postEnd = early ? 17 * 60 : 20 * 60;
+  const eveningOvernightOk = wd <= 4 && isTradingDate(isoAdd(date, 1)); // 일~목 저녁이고 다음 날이 거래일
+
+  let key = 'closed';
+  let endMins = null;
+  let endNextDay = false;
+  if (trading && mins < 4 * 60) { key = 'overnight'; endMins = 4 * 60; }
+  else if (trading && mins < 9 * 60 + 30) { key = 'pre'; endMins = 9 * 60 + 30; }
+  else if (trading && mins < regEnd) { key = 'regular'; endMins = regEnd; }
+  else if (trading && mins < postEnd) { key = 'post'; endMins = postEnd; }
+  else if (mins >= 21 * 60 && eveningOvernightOk) { key = 'overnight'; endMins = 4 * 60; endNextDay = true; }
+  else if (trading && wd >= 1 && wd <= 4 && mins >= postEnd && mins < 21 * 60) { key = 'break'; endMins = 21 * 60; }
+
+  const labels = { overnight: '오버나이트', pre: '프리마켓', regular: '정규장', post: '애프터마켓', break: '거래 점검', closed: trading ? '장 마감' : '휴장' };
+  let endKst = null;
+  if (endMins != null) {
+    const remaining = endMins - mins + (endNextDay ? 1440 : 0);
+    endKst = KST_HM.format(new Date(now.getTime() + remaining * 60000));
+  }
+  return { key, label: labels[key], endKst };
+}
+
+export function getKrSession(now = new Date()) {
+  const p = Object.fromEntries(KST_CLOCK.formatToParts(now).map((x) => [x.type, x.value]));
+  const mins = Number(p.hour) * 60 + Number(p.minute);
+  const weekday = !['Sat', 'Sun'].includes(p.weekday);
+  if (weekday && mins >= 9 * 60 && mins < 15 * 60 + 30) return { key: 'regular', label: '정규장', endKst: '15:30' };
+  if (weekday && mins < 9 * 60) return { key: 'closed', label: '장 시작 전', endKst: '09:00' };
+  return { key: 'closed', label: weekday ? '장 마감' : '휴장', endKst: null };
+}
+
 // ===== 모든 일정을 하나의 목록으로 합치기 =====
 // earnings: /api/calendar 가 준 [{ symbol, name, date, session, estimated }]
 export function buildEvents({ earnings = [], userEvents = [], myTickers = [], hiddenIds = [], includeHidden = false }) {

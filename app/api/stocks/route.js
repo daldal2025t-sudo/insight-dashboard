@@ -2,12 +2,55 @@ import { NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+// ===== 미국 ETF 세션 판별 / 스파크라인 도우미 =====
+const etClockFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23'
+});
+
+// 시계열의 한 점(unix 초)이 미국 동부시간 기준 어느 세션인지 판별: PRE(장전) / REGULAR(정규장) / POST(장후) / OVERNIGHT(오버나이트)
+// 야후가 알려주는 거래시간대(currentTradingPeriod)에 들어가면 그것을 우선 쓰고, 벗어나면 ET 시계로 판단한다.
+const sessionOf = (unixSec, meta) => {
+  const p = meta?.currentTradingPeriod;
+  if (p) {
+    for (const [key, name] of [['pre', 'PRE'], ['regular', 'REGULAR'], ['post', 'POST']]) {
+      const w = p[key];
+      if (w && unixSec >= w.start && unixSec < w.end) return name;
+    }
+  }
+  const parts = Object.fromEntries(etClockFormatter.formatToParts(new Date(unixSec * 1000)).map((x) => [x.type, x.value]));
+  const mins = Number(parts.hour) * 60 + Number(parts.minute);
+  if (mins >= 4 * 60 && mins < 9 * 60 + 30) return 'PRE';
+  if (mins >= 9 * 60 + 30 && mins < 16 * 60) return 'REGULAR';
+  if (mins >= 16 * 60 && mins < 20 * 60) return 'POST';
+  return 'OVERNIGHT';
+};
+
+const SESSION_LABEL = { PRE: '장전', REGULAR: '정규장', POST: '장후', OVERNIGHT: '오버나이트' };
+
+// 점이 너무 많으면 화면에 그릴 수 있게 균등 간격으로 줄인다(마지막 점은 항상 포함)
+const downsample = (values, maxPoints = 48) => {
+  if (values.length <= maxPoints) return values.map((v) => Math.round(v * 10000) / 10000);
+  const out = [];
+  for (let i = 0; i < maxPoints; i++) {
+    out.push(values[Math.round((i * (values.length - 1)) / (maxPoints - 1))]);
+  }
+  return out.map((v) => Math.round(v * 10000) / 10000);
+};
+
+const etDebugTime = (unixSec) =>
+  new Date(unixSec * 1000).toLocaleString('sv-SE', { timeZone: 'America/New_York' });
+
+export async function GET(request) {
+  const debugMode = new URL(request.url).searchParams.get('debug') === '1';
+
   const symbols = [
-    { code: 'ES=F', spotCode: '^GSPC', name: 'S&P 500', type: 'index', showDrawdown: true },
-    { code: 'NQ=F', spotCode: '^IXIC', name: 'NASDAQ', type: 'index', showDrawdown: true },
-    { code: 'YM=F', spotCode: '^DJI', name: 'DOW JONES', type: 'index', showDrawdown: true },
-    { code: 'RTY=F', spotCode: '^RUT', name: 'RUSSELL 2000', type: 'index', showDrawdown: true },
+    { code: 'SPY', spotCode: 'SPY', name: 'S&P 500', type: 'etf', showDrawdown: true },
+    { code: 'QQQ', spotCode: 'QQQ', name: 'NASDAQ 100', type: 'etf', showDrawdown: true },
+    { code: 'DIA', spotCode: 'DIA', name: 'DOW JONES', type: 'etf', showDrawdown: true },
+    { code: 'IWM', spotCode: 'IWM', name: 'RUSSELL 2000', type: 'etf', showDrawdown: true },
     { code: 'TQQQ', spotCode: 'TQQQ', name: 'TQQQ', type: 'etf', showDrawdown: true },
     { code: 'SOXL', spotCode: 'SOXL', name: 'SOXL', type: 'etf', showDrawdown: true },
     { code: '^KS11', spotCode: '^KS11', name: 'KOSPI', type: 'index' },
@@ -17,7 +60,7 @@ export async function GET() {
     { code: '^TNX', name: '미국 10년물 국채금리', suffix: '%', type: 'macro' },
     { code: 'CL=F', name: 'WTI 원유', suffix: '달러', type: 'macro' },
     { code: '^SOX', name: 'PHLX SEMICON', type: 'index' },
-    { code: 'GC=F', name: '국제 금 선물', type: 'macro' },
+    { code: 'GLD', name: '금', type: 'etf' },
     { code: 'BTC-USD', name: '비트코인', type: 'macro' }
   ];
 
@@ -29,15 +72,24 @@ export async function GET() {
     cache: 'no-store'
   };
 
-  const fetchChartMeta = async (code, includePrePost = false) => {
+  const fetchChart = async (code, includePrePost = false) => {
     const url = `https://query2.finance.yahoo.com/v8/finance/chart/${code}?interval=1m&range=1d${includePrePost ? '&includePrePost=true' : ''}`;
     const res = await fetch(url, fetchOptions);
     if (!res.ok) throw new Error(`Chart API Fetch failed for ${code}`);
     const data = await res.json();
-    const meta = data?.chart?.result?.[0]?.meta;
+    const result = data?.chart?.result?.[0];
+    const meta = result?.meta;
     if (!meta) throw new Error(`No meta data found for ${code}`);
-    return meta;
+    const ts = result?.timestamp || [];
+    const closes = result?.indicators?.quote?.[0]?.close || [];
+    const bars = [];
+    for (let i = 0; i < ts.length; i++) {
+      if (closes[i] != null && isFinite(closes[i])) bars.push({ t: ts[i], c: closes[i] });
+    }
+    return { meta, bars };
   };
+
+  const fetchChartMeta = async (code, includePrePost = false) => (await fetchChart(code, includePrePost)).meta;
 
   // 52주 고점 대비 현재가 등락률(%): 최근 1년 일봉 고가의 최댓값 기준, 현재가는 현물 지수 정규장 가격
   const fetchDrawdownFrom52wHigh = async (code) => {
@@ -55,44 +107,70 @@ export async function GET() {
 
   const fetchData = async (item) => {
     try {
-      const meta = await fetchChartMeta(item.code, item.type === 'etf');
+      const { meta, bars } = await fetchChart(item.code, item.type === 'etf');
 
       // 안전한 기본값 확보
       let price = meta.regularMarketPrice ?? meta.chartPreviousClose ?? 0;
       let prev = meta.previousClose ?? meta.chartPreviousClose ?? price;
-      
+
       let changePercent = 0;
       let changeAmt = 0;
+      let session = null;
+      let sparkBase = null;
+      let regularChangeStr = null;
+      let isRegularUp = null;
+      let debugInfo = null;
 
-      // 1. ETF (TQQQ, SOXL) 실시간 본장 및 프리/애프터장 완벽 대응
+      // 1. ETF (SPY/QQQ/DIA/IWM/TQQQ/SOXL/GLD): 시계열의 "마지막 체결가"를 사용 → 장전·정규장·장후(·제공되면 오버나이트) 가격이 자동 반영
       if (item.type === 'etf') {
-        const state = meta.marketState;
-        
-        // 정상적인 전일 종가 기준점(기본값은 무조건 어제 정규장 종가여야 함)
-        const basePrev = meta.chartPreviousClose ?? meta.previousClose ?? prev;
+        const prevClose = meta.chartPreviousClose ?? meta.previousClose ?? prev;
+        const last = bars.length ? bars[bars.length - 1] : null;
+        session = last ? sessionOf(last.t, meta) : 'REGULAR';
+        price = last ? last.c : (meta.regularMarketPrice ?? prevClose);
 
-        if (state === 'PRE' && meta.preMarketPrice != null) {
-          price = meta.preMarketPrice;
-          changePercent = meta.preMarketChangePercent ?? (basePrev ? ((price - basePrev) / basePrev) * 100 : 0);
-          changeAmt = meta.preMarketChange ?? (price - basePrev);
-        } else if (state === 'POST' && meta.postMarketPrice != null) {
-          price = meta.postMarketPrice;
-          // 애프터마켓은 당일 정규장 종가(regularMarketPrice) 대비 등락률을 보여주는 것이 야후 공식 스펙입니다.
-          const regularClose = meta.regularMarketPrice ?? basePrev;
-          changePercent = meta.postMarketChangePercent ?? (regularClose ? ((price - regularClose) / regularClose) * 100 : 0);
-          changeAmt = meta.postMarketChange ?? (price - regularClose);
-        } else {
-          // 💡 REGULAR(정규장 진행중) 및 주말/종가 고정 상태
-          // 기존 오류 수정: 장중 실시간 현재가(price)와 고정된 전일종가(basePrev)를 비교하도록 강제 세팅
-          price = meta.regularMarketPrice ?? meta.postMarketPrice ?? basePrev;
-          changePercent = basePrev ? ((price - basePrev) / basePrev) * 100 : 0;
-          changeAmt = price - basePrev;
+        // 가장 최근 정규장 종가 (장후/오버나이트 등락률의 기준)
+        let regularClose = null;
+        for (let i = bars.length - 1; i >= 0; i--) {
+          if (sessionOf(bars[i].t, meta) === 'REGULAR') { regularClose = bars[i].c; break; }
         }
-      } 
-      // 2. 일반 지수
+        if (regularClose == null) regularClose = meta.regularMarketPrice ?? prevClose;
+
+        // 장전·정규장: 전일 종가 대비 / 장후·오버나이트: 당일 정규장 종가 대비
+        const base = (session === 'POST' || session === 'OVERNIGHT') ? regularClose : prevClose;
+        changePercent = base ? ((price - base) / base) * 100 : 0;
+        changeAmt = price - base;
+        sparkBase = prevClose;
+
+        // 장후·오버나이트일 때는 "정규장 하루 등락률"을 보조로 함께 보여준다
+        if ((session === 'POST' || session === 'OVERNIGHT') && prevClose) {
+          const rc = ((regularClose - prevClose) / prevClose) * 100;
+          if (!isNaN(rc)) {
+            regularChangeStr = (rc > 0 ? '+' : '') + rc.toFixed(2) + '%';
+            isRegularUp = rc >= 0;
+          }
+        }
+
+        if (debugMode) {
+          debugInfo = {
+            code: item.code,
+            bars: bars.length,
+            firstEt: bars.length ? etDebugTime(bars[0].t) : null,
+            lastEt: last ? etDebugTime(last.t) : null,
+            lastSession: session,
+            lastClose: last ? last.c : null,
+            prevClose,
+            regularClose,
+            marketStateInMeta: meta.marketState ?? null,
+            currentTradingPeriod: meta.currentTradingPeriod ?? null,
+            metaKeys: Object.keys(meta)
+          };
+        }
+      }
+      // 2. 일반 지수 / 거시지표
       else {
         changePercent = prev ? ((price - prev) / prev) * 100 : 0;
         changeAmt = price - prev;
+        sparkBase = prev;
       }
 
       // NaN 및 데이터 유실 원천 차단
@@ -120,6 +198,12 @@ export async function GET() {
         } catch (e) {}
       }
 
+      // 장후·오버나이트 ETF: 보조 줄("정규장" 배지)에 정규장 하루 등락률을 보여준다
+      if (item.type === 'etf' && regularChangeStr !== null) {
+        spotChangeStr = regularChangeStr;
+        isSpotUp = isRegularUp;
+      }
+
       // 4. 52주 고점 대비 (S&P 500, NASDAQ만)
       let drawdownStr = null;
       if (item.showDrawdown) {
@@ -131,8 +215,21 @@ export async function GET() {
 
       const displayValue = price > 0 ? (item.code === 'BTC-USD' ? price.toLocaleString('en-US', { maximumFractionDigits: 0 }) : price.toLocaleString('en-US', { maximumFractionDigits: 2 })) : '-';
       
+      const spark = downsample(bars.map((b) => b.c));
+      const isEtf = item.type === 'etf';
+      // 장후·오버나이트에는 보조 줄에 "정규장" 등락률을 보여주고, 아니면 기존처럼 현물 등락률을 보여준다
+      const showRegular = isEtf && regularChangeStr !== null;
+
       return {
         name: item.name,
+        ticker: isEtf && item.name !== item.code ? item.code : undefined,
+        isEtf,
+        session,
+        primaryLabel: isEtf && session ? SESSION_LABEL[session] : undefined,
+        secondaryLabel: showRegular ? '정규장' : undefined,
+        spark: spark.length >= 2 ? spark : undefined,
+        sparkBase: sparkBase != null ? Math.round(sparkBase * 10000) / 10000 : undefined,
+        debug: debugInfo || undefined,
         value: displayValue,
         change: (changePercent > 0 ? '+' : '') + changePercent.toFixed(2) + '%',
         changeAmt: (changeAmt > 0 ? '+' : '') + changeAmt.toFixed(2),
@@ -149,5 +246,8 @@ export async function GET() {
   };
 
   const results = await Promise.all(symbols.map(fetchData));
+  if (debugMode) {
+    return NextResponse.json({ debug: results.filter((r) => r.debug).map((r) => r.debug), serverTime: new Date().toISOString() });
+  }
   return NextResponse.json(results);
 }

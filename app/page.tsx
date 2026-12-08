@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import AuthButton from './components/AuthButton';
 import UpcomingEvents from './components/UpcomingEvents';
+import { getUsSession, getKrSession } from './lib/marketCalendar';
 
 function NewsCard({ category }) {
   const [news, setNews] = useState([]);
@@ -154,20 +155,85 @@ function QuickLinksSection() {
   );
 }
 
+// 작은 등락 그래프(스파크라인): 오늘 흐름을 선으로, 전일 종가는 점선으로 표시. 상승=분홍, 하락=파랑.
+function Sparkline({ data, base, up }) {
+  if (!Array.isArray(data) || data.length < 2) return null;
+  const w = 100;
+  const h = 30;
+  const pad = 3;
+  const hasBase = typeof base === 'number' && isFinite(base);
+  const min = Math.min(...data, ...(hasBase ? [base] : []));
+  const max = Math.max(...data, ...(hasBase ? [base] : []));
+  const span = max - min || 1;
+  const x = (i) => (i / (data.length - 1)) * w;
+  const y = (v) => h - pad - ((v - min) / span) * (h - pad * 2);
+  const line = data.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const color = up === true ? '#db2777' : up === false ? '#3b82f6' : '#9ca3af';
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="w-full h-7 mt-2" aria-hidden="true">
+      {hasBase && <line x1="0" x2={w} y1={y(base)} y2={y(base)} stroke="#d1d5db" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />}
+      <polygon points={`0,${h} ${line} ${w},${h}`} fill={color} fillOpacity="0.10" />
+      <polyline points={line} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+// 지금 미국장이 정규장/프리마켓/애프터/오버나이트 중 어디인지, 한국장은 열려 있는지 표시 (30초마다 갱신)
+function MarketSessionBar({ dataSessions }) {
+  const [now, setNow] = useState(null);
+
+  useEffect(() => {
+    Promise.resolve().then(() => setNow(new Date()));
+    const id = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  if (!now) return null;
+  const us = getUsSession(now);
+  const kr = getKrSession(now);
+  const dot = (key) =>
+    key === 'regular' ? 'bg-green-500' : key === 'overnight' ? 'bg-indigo-500' : key === 'pre' || key === 'post' ? 'bg-amber-500' : 'bg-gray-400';
+  const NAMES = { PRE: '장전', REGULAR: '정규장', POST: '장후', OVERNIGHT: '오버나이트' };
+
+  // 지금은 오버나이트인데 ETF 시세 데이터가 오버나이트까지 안 와 있으면 알려준다(데이터 제공처 한계)
+  const lagging = us.key === 'overnight' && dataSessions.length > 0 && !dataSessions.includes('OVERNIGHT');
+  const dataName = lagging ? NAMES[dataSessions[0]] || '' : '';
+
+  return (
+    <div className="bg-gray-100 border-x border-gray-200 px-4 py-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] md:text-xs font-bold text-gray-600">
+      <span className="flex items-center gap-1.5">
+        <span className={`inline-block w-2 h-2 rounded-full ${dot(us.key)}`} />
+        미국 {us.label}{us.endKst ? <span className="font-medium text-gray-400"> ~{us.endKst}</span> : null}
+      </span>
+      <span className="flex items-center gap-1.5">
+        <span className={`inline-block w-2 h-2 rounded-full ${dot(kr.key)}`} />
+        한국 {kr.label}{kr.endKst ? <span className="font-medium text-gray-400"> ~{kr.endKst}</span> : null}
+      </span>
+      {lagging && dataName && (
+        <span className="font-medium text-amber-600">※ ETF 시세는 &apos;{dataName}&apos; 시점까지만 제공되고 있어요</span>
+      )}
+    </div>
+  );
+}
+
 function StockTicker() {
   const [liveData, setLiveData] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const fetchStocks = () => {
-    setIsLoading(true);
-    setError(null);
+  // silent=true: 자동 갱신용. 로딩/오류 표시를 건드리지 않고, 실패해도 기존 시세를 그대로 둔다.
+  const fetchStocks = (silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+      setError(null);
+    }
     fetch('/api/stocks')
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
           setLiveData(data);
-        } else {
+          setError(null);
+        } else if (!silent) {
           setLiveData([]);
           setError((data && data.error) || '알 수 없는 형식의 응답을 받았습니다.');
         }
@@ -175,12 +241,23 @@ function StockTicker() {
       })
       .catch(err => {
         console.error(err);
-        setError(err?.message || '네트워크 오류가 발생했습니다.');
+        if (!silent) setError(err?.message || '네트워크 오류가 발생했습니다.');
         setIsLoading(false);
       });
   };
 
   useEffect(() => { fetchStocks(); }, []);
+
+  // 화면이 보이는 동안 30초마다 시세 자동 갱신 (탭을 다시 열었을 때도 바로 갱신)
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') fetchStocks(true); };
+    const id = setInterval(tick, 30000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, []);
 
   const defaultStocks = Array(8).fill({ name: '-', value: '-', change: '-', changeAmt: '0', isUp: null });
   const defaultMacros = Array(6).fill({ name: '-', value: '-', change: '-', changeAmt: '0', isUp: null });
@@ -193,6 +270,8 @@ function StockTicker() {
     <div key={index} className="p-3 md:p-4 border-b md:border-b-0 md:border-r border-white flex flex-col justify-between bg-gray-100 hover:bg-gray-200 transition cursor-default">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mb-2 min-w-0">
         <span className="text-xs md:text-sm font-bold text-gray-800 truncate">{item.name}</span>
+        {item.ticker && <span className="shrink-0 text-[10px] md:text-xs font-bold text-gray-400">{item.ticker}</span>}
+        {item.isEtf && <span className="shrink-0 text-[9px] font-bold px-1 py-px rounded bg-gray-200 text-gray-500">ETF</span>}
         {item.drawdown && (
           <span title="최근 52주 고점 대비 현재가 (현물 지수 기준)" className={`shrink-0 text-[9px] md:text-[10px] font-bold px-1.5 py-0.5 rounded border tracking-tighter ${item.drawdown.startsWith('-') ? 'bg-blue-50 text-blue-600 border-blue-100' : 'bg-pink-50 text-pink-600 border-pink-100'}`}>
             52주 고점대비 {item.drawdown}
@@ -226,6 +305,7 @@ function StockTicker() {
           )}
         </div>
       </div>
+      {item.spark && <Sparkline data={item.spark} base={item.sparkBase} up={item.isUp} />}
       <div className={`h-1 w-full mt-2 md:mt-3 ${item.isUp === true ? 'bg-pink-600' : item.isUp === false ? 'bg-blue-500' : 'bg-gray-300'}`}></div>
     </div>
   );
@@ -235,7 +315,7 @@ function StockTicker() {
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-700 text-xs md:text-sm font-bold px-4 py-3 rounded-xl flex items-center justify-between gap-3">
           <span>⚠️ 시세를 불러오지 못했습니다: {error}</span>
-          <button onClick={fetchStocks} className="shrink-0 text-xs bg-red-600 text-white px-3 py-1.5 rounded-md hover:bg-red-700 transition">다시 시도</button>
+          <button onClick={() => fetchStocks()} className="shrink-0 text-xs bg-red-600 text-white px-3 py-1.5 rounded-md hover:bg-red-700 transition">다시 시도</button>
         </div>
       )}
       <div>
@@ -243,6 +323,7 @@ function StockTicker() {
           <h2 className="text-sm md:text-base font-bold tracking-tight">글로벌 핵심 증시 (선물/현물 듀얼)</h2>
           <Link href="/journal?tab=weekly" className="text-xs bg-gray-600 hover:bg-gray-700 px-3 py-1.5 rounded-md transition flex items-center gap-1">📊 주간데이터 →</Link>
         </div>
+        <MarketSessionBar dataSessions={Array.from(new Set((liveData || []).filter((i) => i.isEtf && i.session).map((i) => i.session)))} />
         <div className="grid grid-cols-2 md:grid-cols-4 border-x border-b border-gray-200 rounded-b-xl overflow-hidden">
           {line1Stocks.map((stock, index) => renderItem(stock, index))}
         </div>
