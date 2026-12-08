@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { unstable_cache } from 'next/cache';
-import { getFedRateHistory, summarizeFedRate, formatTargetRange } from '../../lib/fedRate';
+import { getFedRateHistory, summarizeFedRate } from '../../lib/fedRate';
 
 export const dynamic = 'force-dynamic';
 
@@ -135,21 +135,17 @@ export async function GET(request) {
     try {
       const { rows } = await getFedRateHistory();
       const s = summarizeFedRate(rows);
-      const recent = rows.slice(-260).map((r) => r.effr); // 최근 약 1년치 EFFR
-      const spark = downsample(recent);
+      // 메인 타일에는 목표범위 "상단"만 보여준다(하단·실효금리는 /chart 상세 화면에서). 그래프도 최근 약 1년치 상단 추이.
+      const spark = downsample(rows.slice(-260).map((r) => r.hi ?? r.effr));
       return {
         code: 'FED_FUNDS_RATE',
         name: '미국 기준금리',
-        value: formatTargetRange(s.lo, s.hi),
+        value: (s.hi ?? s.lo).toFixed(2),
         change: (s.delta > 0 ? '+' : '') + s.delta.toFixed(2) + '%p',
         changeAmt: '',
         isUp: s.delta > 0 ? true : s.delta < 0 ? false : null,
         suffix: '%',
         primaryLabel: '발표대비',
-        // 보조 줄: 실효연방기금금리(EFFR) — 등락 색 없이 회색으로 표시
-        secondaryLabel: '실효',
-        spotChange: `${s.effr.toFixed(2)}%`,
-        isSpotUp: null,
         spark: spark.length >= 2 ? spark : undefined,
         asOf: s.date
       };
