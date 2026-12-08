@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { unstable_cache } from 'next/cache';
+import { getFedRateHistory, summarizeFedRate, formatTargetRange } from '../../lib/fedRate';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,6 +45,8 @@ const downsample = (values, maxPoints = 48) => {
 const etDebugTime = (unixSec) =>
   new Date(unixSec * 1000).toLocaleString('sv-SE', { timeZone: 'America/New_York' });
 
+const FED_RATE_CACHE_SECONDS = 60 * 60 * 24; // 기준금리는 자주 바뀌지 않으므로 하루 캐싱으로 충분
+
 export async function GET(request) {
   const debugMode = new URL(request.url).searchParams.get('debug') === '1';
 
@@ -59,7 +63,7 @@ export async function GET(request) {
     { code: 'KRW=X', name: '원/달러 환율', suffix: '원', type: 'macro' },
     { code: '^TNX', name: '미국 10년물 국채금리', suffix: '%', type: 'macro' },
     { code: 'CL=F', name: 'WTI 원유', suffix: '달러', type: 'macro' },
-    { code: '^SOX', name: 'PHLX SEMICON', type: 'index' },
+    { code: 'FED_FUNDS_RATE', name: '미국 기준금리', type: 'rate' },
     { code: 'GLD', name: '금', type: 'etf' },
     { code: 'BTC-USD', name: '비트코인', type: 'macro' }
   ];
@@ -90,6 +94,86 @@ export async function GET(request) {
   };
 
   const fetchChartMeta = async (code, includePrePost = false) => (await fetchChart(code, includePrePost)).meta;
+
+  // 미국 기준금리 — 1순위: 뉴욕연준 공식 데이터(FOMC 목표범위 + 실효금리 EFFR, app/lib/fedRate.js).
+  // 2순위(뉴욕연준이 막히거나 실패할 때만): Yahoo Finance의 13주 국채금리(^IRX, 기준금리와
+  // 가장 근접하게 움직이는 시장금리) — 실제 정책금리는 아니라 "(근사)"로 표시한다.
+  // (FRED는 서버 환경에서 접속이 막혀 매 요청마다 8초 타임아웃을 기다리게 만들었기 때문에 쓰지 않는다.)
+  const diffFromPreviousLevel = (series, threshold) => {
+    const n = series.length;
+    const latest = series[n - 1];
+    let i = n - 1;
+    while (i > 0 && Math.abs(series[i - 1] - latest) < threshold) {
+      i--;
+    }
+    const prevLevel = i > 0 ? series[i - 1] : null;
+    return prevLevel != null ? latest - prevLevel : 0;
+  };
+
+  const fetchFedFundsFromYahooProxy = async () => {
+    const url = `https://query2.finance.yahoo.com/v8/finance/chart/%5EIRX?interval=1mo&range=2y`;
+    const res = await fetch(url, fetchOptions);
+    if (!res.ok) throw new Error('Yahoo ^IRX fetch failed');
+    const data = await res.json();
+    const result = data?.chart?.result?.[0];
+    const closes = (result?.indicators?.quote?.[0]?.close || []).filter((v) => v != null);
+    if (closes.length < 2) throw new Error('No ^IRX history available');
+
+    const latest = closes[closes.length - 1];
+    const changeDiff = diffFromPreviousLevel(closes, 0.1); // 시장금리는 잡음이 더 커서 임계값을 넉넉히 둔다
+
+    return { latest, changeDiff };
+  };
+
+  // 캐시되는 원본 계산 로직: 실패 시 예외를 던져서(캐시하지 않고) 다음 요청에서 재시도되게 한다.
+  const fetchFedFundsCached = unstable_cache(fetchFedFundsFromYahooProxy, ['fed-funds-rate-yahoo'], {
+    revalidate: FED_RATE_CACHE_SECONDS
+  });
+
+  const fetchFedFundsRate = async () => {
+    // 1순위: 뉴욕연준 공식 목표범위
+    try {
+      const { rows } = await getFedRateHistory();
+      const s = summarizeFedRate(rows);
+      const recent = rows.slice(-260).map((r) => r.effr); // 최근 약 1년치 EFFR
+      const spark = downsample(recent);
+      return {
+        code: 'FED_FUNDS_RATE',
+        name: '미국 기준금리',
+        value: formatTargetRange(s.lo, s.hi),
+        change: (s.delta > 0 ? '+' : '') + s.delta.toFixed(2) + '%p',
+        changeAmt: '',
+        isUp: s.delta > 0 ? true : s.delta < 0 ? false : null,
+        suffix: '%',
+        primaryLabel: '발표대비',
+        // 보조 줄: 실효연방기금금리(EFFR) — 등락 색 없이 회색으로 표시
+        secondaryLabel: '실효',
+        spotChange: `${s.effr.toFixed(2)}%`,
+        isSpotUp: null,
+        spark: spark.length >= 2 ? spark : undefined,
+        asOf: s.date
+      };
+    } catch (e) {
+      console.error('Fetch error for 미국 기준금리 (NY Fed failed, falling back to ^IRX proxy):', e);
+    }
+    // 2순위: ^IRX 근사치
+    try {
+      const { latest, changeDiff } = await fetchFedFundsCached();
+      return {
+        code: 'FED_FUNDS_RATE',
+        name: '미국 기준금리(근사)',
+        value: latest.toFixed(2),
+        change: (changeDiff > 0 ? '+' : '') + changeDiff.toFixed(2) + '%p',
+        changeAmt: '',
+        isUp: changeDiff >= 0,
+        suffix: '%',
+        primaryLabel: '발표대비'
+      };
+    } catch (e) {
+      console.error('Fetch error for 미국 기준금리 (Yahoo ^IRX proxy failed):', e);
+      return { code: 'FED_FUNDS_RATE', name: '미국 기준금리', value: '-', change: '0.00%p', changeAmt: '', isUp: null, suffix: '%', primaryLabel: '발표대비' };
+    }
+  };
 
   // 52주 고점 대비 현재가 등락률(%): 최근 1년 일봉 고가의 최댓값 기준, 현재가는 현물 지수 정규장 가격
   const fetchDrawdownFrom52wHigh = async (code) => {
@@ -221,6 +305,7 @@ export async function GET(request) {
       const showRegular = isEtf && regularChangeStr !== null;
 
       return {
+        code: item.code, // 타일을 누르면 /chart?symbol=<code> 로 이동
         name: item.name,
         ticker: isEtf && item.name !== item.code ? item.code : undefined,
         isEtf,
@@ -241,11 +326,13 @@ export async function GET(request) {
       };
     } catch (e) {
       console.error(`Fetch error for ${item.code}:`, e);
-      return { name: item.name, value: '-', change: '0.00%', changeAmt: '0', isUp: null, suffix: item.suffix || '' };
+      return { code: item.code, name: item.name, value: '-', change: '0.00%', changeAmt: '0', isUp: null, suffix: item.suffix || '' };
     }
   };
 
-  const results = await Promise.all(symbols.map(fetchData));
+  const results = await Promise.all(
+    symbols.map((item) => (item.type === 'rate' ? fetchFedFundsRate() : fetchData(item)))
+  );
   if (debugMode) {
     // 진단용: yahoo-finance2 quote 응답에 오버나이트 가격 필드가 숨어 있는지 확인
     let quoteProbe = null;
@@ -277,4 +364,4 @@ export async function GET(request) {
     return NextResponse.json({ debug: results.filter((r) => r.debug).map((r) => r.debug), quoteProbe, summaryProbe, serverTime: new Date().toISOString() });
   }
   return NextResponse.json(results);
-}
+}

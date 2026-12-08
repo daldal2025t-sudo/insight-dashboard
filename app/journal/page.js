@@ -114,6 +114,7 @@ function migrateEntry(entry) {
 }
 
 // 클립보드 복사 (HTTPS/localhost가 아니면 navigator.clipboard가 막히므로 execCommand로 폴백)
+// AI 프롬프트 복사 버튼(handleCopyPrompt)에서 사용
 function copyTextToClipboard(text, onSuccess, onFail) {
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(text).then(onSuccess).catch(onFail);
@@ -135,16 +136,16 @@ function copyTextToClipboard(text, onSuccess, onFail) {
   }
 }
 
-// 다른 기기로 옮기기: JSON -> UTF-8 바이트 -> Base64 "코드" 문자열
-function encodeToCode(data) {
-  const json = JSON.stringify(data);
+// 매매일지를 다른 기기로 옮기기 위한 인코딩/디코딩 (서버 저장 없이 텍스트 코드로 주고받음)
+function encodeEntriesToCode(entries) {
+  const json = JSON.stringify(entries);
   const bytes = new TextEncoder().encode(json);
   let binary = '';
   bytes.forEach((b) => { binary += String.fromCharCode(b); });
   return btoa(binary);
 }
 
-function decodeFromCode(code) {
+function decodeCodeToEntries(code) {
   const binary = atob(code.trim());
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -178,13 +179,13 @@ export default function JournalPage() {
   const [isLoaded, setIsLoaded] = useState(false);
   const [priceMap, setPriceMap] = useState({}); // { 'NVDA': { price, currency } }
   const [priceLoading, setPriceLoading] = useState(false);
-
-  // 다른 기기로 옮기기 (내보내기/가져오기) 패널 상태
-  const [showTransferPanel, setShowTransferPanel] = useState(false);
-  const [transferMode, setTransferMode] = useState('export'); // 'export' | 'import'
+  const [copyStatus, setCopyStatus] = useState('');
+  const [showExportBox, setShowExportBox] = useState(false);
   const [exportCode, setExportCode] = useState('');
-  const [importInput, setImportInput] = useState('');
-  const [importResult, setImportResult] = useState(null); // { added, skipped } | { error }
+  const [exportCopyStatus, setExportCopyStatus] = useState('');
+  const [showImportBox, setShowImportBox] = useState(false);
+  const [importCode, setImportCode] = useState('');
+  const [importStatus, setImportStatus] = useState('');
 
   // ===== 종목 진단(체크리스트 + 그레이엄 계산기) 상태 =====
   const [checks, setChecks] = useState({ q1: false, q2: false, q3: false, q4: false, q5: false, q6: false, q7: false, q8: false, q9: false, q10: false });
@@ -310,6 +311,63 @@ export default function JournalPage() {
       .finally(() => setWeeklyRefreshing(false));
   };
 
+  // ===== 다른 기기로 옮기기 (내보내기 코드 / 가져오기) =====
+  const handleExport = () => {
+    if (entries.length === 0) {
+      alert('내보낼 기록이 없어요.');
+      return;
+    }
+    setExportCode(encodeEntriesToCode(entries));
+    setExportCopyStatus('');
+    setShowExportBox(true);
+    setShowImportBox(false);
+  };
+
+  const handleCopyExportCode = () => {
+    if (!exportCode) return;
+    const done = (ok) => {
+      setExportCopyStatus(ok ? '✅ 복사 완료! 다른 기기의 "가져오기"에 붙여넣으세요.' : '❌ 복사에 실패했어요. 위 코드 상자를 눌러 직접 선택 후 복사해주세요.');
+      setTimeout(() => setExportCopyStatus(''), 4000);
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(exportCode).then(() => done(true)).catch(() => done(false));
+    } else {
+      done(false);
+    }
+  };
+
+  const handleToggleImportBox = () => {
+    setShowImportBox(prev => !prev);
+    setShowExportBox(false);
+    setImportStatus('');
+  };
+
+  const handleImport = () => {
+    if (!importCode.trim()) {
+      setImportStatus('❌ 코드를 붙여넣어 주세요.');
+      return;
+    }
+    try {
+      const imported = decodeCodeToEntries(importCode).map(migrateEntry);
+      const existingIds = new Set(entries.map(en => en.id));
+      const newOnes = imported
+        .filter(en => !en.id || !existingIds.has(en.id))
+        .map(en => en.id ? en : { ...en, id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}` });
+
+      if (newOnes.length === 0) {
+        setImportStatus('ℹ️ 새로 추가할 기록이 없어요 (이미 모두 있는 기록이에요).');
+        return;
+      }
+      setEntries(prev => [...newOnes, ...prev]);
+      const skipped = imported.length - newOnes.length;
+      setImportStatus(`✅ ${newOnes.length}건을 새로 추가했어요!${skipped > 0 ? ` (중복 ${skipped}건은 건너뜀)` : ''}`);
+      setImportCode('');
+    } catch (e) {
+      console.error(e);
+      setImportStatus('❌ 코드를 읽을 수 없어요. 정확히 전체를 복사했는지 확인해주세요.');
+    }
+  };
+
   // 메인 화면에서 /journal?tab=weekly 로 들어오면 해당 탭을 바로 열어줌
   useEffect(() => {
     const tab = new URLSearchParams(window.location.search).get('tab');
@@ -379,67 +437,52 @@ export default function JournalPage() {
     });
   }, [entries, searchQuery]);
 
-  // 📋 표로 복사 (TSV) - 지금 화면에 보이는(검색 필터 반영된) 목록을 구글 시트/엑셀에 표로 붙여넣을 수 있게 복사
+  // 구글 스프레드시트에 표로 붙여넣을 수 있도록 탭(TSV) 형식으로 클립보드에 복사
   const handleCopyForSheets = () => {
     if (sortedEntries.length === 0) {
-      alert('복사할 기록이 없어요.');
+      setCopyStatus('복사할 기록이 없어요.');
+      setTimeout(() => setCopyStatus(''), 2000);
       return;
     }
-    const header = ['날짜', '종목명', '티커', '매수가', '수량', '매수 아이디어'];
-    const rows = sortedEntries.map((entry) => [
-      entry.buyDate,
-      entry.stockName || '',
-      entry.symbol || '',
-      entry.buyPrice,
-      entry.quantity || '',
-      (entry.idea || '').replace(/\r?\n/g, ' ').replace(/\t/g, ' ').trim(),
-    ].join('\t'));
+
+    const header = ['날짜', '종목명', '티커', '매수가', '수량', '현재가', '등락률(%)', '투자 아이디어'];
+    const rows = sortedEntries.map((entry) => {
+      const price = parseFloat(entry.buyPrice) || 0;
+      const hasQty = entry.quantity !== '' && entry.quantity !== undefined && entry.quantity !== null;
+      const qty = hasQty ? parseFloat(entry.quantity) || 0 : '';
+      const symbolKey = (entry.symbol || '').trim().toUpperCase();
+      const currentPrice = priceMap[symbolKey]?.price ?? '';
+      const changePct = currentPrice !== '' && price > 0 ? (((currentPrice - price) / price) * 100).toFixed(1) : '';
+      // 탭/줄바꿈이 셀 구조를 깨뜨리지 않도록 아이디어 텍스트는 한 줄로 정리
+      const idea = (entry.idea || '').replace(/\r?\n/g, ' ').replace(/\t/g, ' ').trim();
+
+      return [entry.buyDate, entry.stockName || '', entry.symbol || '', price, qty, currentPrice, changePct, idea].join('\t');
+    });
     const tsv = [header.join('\t'), ...rows].join('\n');
 
-    copyTextToClipboard(
-      tsv,
-      () => alert(`✅ ${sortedEntries.length}건을 표 형식으로 복사했어요. 구글 시트/엑셀에 붙여넣기(Ctrl+V)만 하시면 표로 들어가요.`),
-      () => alert('⚠️ 복사에 실패했어요. 브라우저 클립보드 권한을 확인해 주세요.')
-    );
-  };
+    const showResult = (ok) => {
+      setCopyStatus(ok ? `✅ ${sortedEntries.length}건 복사 완료! 구글 스프레드시트에서 Ctrl+V(붙여넣기) 하세요.` : '❌ 복사에 실패했어요. 브라우저 클립보드 권한을 확인해주세요.');
+      setTimeout(() => setCopyStatus(''), 3500);
+    };
 
-  // ⬆️⬇️ 다른 기기로 옮기기
-  const handleOpenExport = () => {
-    setExportCode(encodeToCode(entries));
-    setTransferMode('export');
-    setImportResult(null);
-    setShowTransferPanel(true);
-  };
-
-  const handleOpenImport = () => {
-    setImportInput('');
-    setImportResult(null);
-    setTransferMode('import');
-    setShowTransferPanel(true);
-  };
-
-  const handleCopyExportCode = () => {
-    copyTextToClipboard(
-      exportCode,
-      () => alert('✅ 코드가 복사됐어요. 옮기려는 기기의 매매일지 화면에서 "가져오기"에 붙여넣으세요.'),
-      () => alert('⚠️ 복사에 실패했어요. 코드 상자를 눌러 직접 선택한 뒤 복사해 주세요.')
-    );
-  };
-
-  const handleApplyImport = () => {
-    if (!importInput.trim()) return;
-    try {
-      const imported = decodeFromCode(importInput).map(migrateEntry);
-      const existingIds = new Set(entries.map((en) => en.id));
-      const newOnes = imported
-        .filter((en) => !en.id || !existingIds.has(en.id))
-        .map((en) => (en.id ? en : { ...en, id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}` }));
-      const skipped = imported.length - newOnes.length;
-
-      setEntries((prev) => [...newOnes, ...prev]); // 기존 데이터는 그대로 두고, 새 항목만 추가 (덮어쓰기 아님)
-      setImportResult({ added: newOnes.length, skipped });
-    } catch (e) {
-      setImportResult({ error: '코드 형식이 올바르지 않아요. 정확히 복사했는지 확인해 주세요.' });
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(tsv).then(() => showResult(true)).catch(() => showResult(false));
+    } else {
+      // 클립보드 API를 쓸 수 없는 환경을 위한 폴백
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = tsv;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        showResult(ok);
+      } catch (e) {
+        showResult(false);
+      }
     }
   };
 
@@ -587,6 +630,54 @@ export default function JournalPage() {
             </div>
 
 
+            {/* 다른 기기로 옮기기 */}
+            <div className="bg-white rounded-2xl p-4 md:p-6 shadow-sm border border-gray-100 flex flex-col gap-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h3 className="font-extrabold text-gray-900 text-sm md:text-base">🔄 다른 기기로 옮기기</h3>
+                  <p className="text-xs text-gray-400 mt-0.5">서버에 저장하지 않아요. 코드를 복사해서 다른 기기에 붙여넣으면 그대로 옮겨져요.</p>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <button onClick={handleExport} className="text-xs font-bold text-white bg-black px-4 py-2 rounded-lg hover:bg-gray-800 transition">📤 내보내기</button>
+                  <button onClick={handleToggleImportBox} className="text-xs font-bold text-gray-700 bg-gray-100 px-4 py-2 rounded-lg hover:bg-gray-200 transition">📥 가져오기</button>
+                </div>
+              </div>
+
+              {showExportBox && (
+                <div className="flex flex-col gap-2 bg-slate-50 border border-gray-100 rounded-xl p-3">
+                  <p className="text-xs font-bold text-gray-500">아래 코드 전체를 복사해서, 다른 기기의 "가져오기"에 붙여넣으세요.</p>
+                  <textarea
+                    readOnly
+                    value={exportCode}
+                    onFocus={(e) => e.target.select()}
+                    rows={4}
+                    className="w-full border border-gray-200 rounded-lg p-2.5 text-[11px] font-mono text-gray-600 bg-white outline-none resize-none"
+                  />
+                  <div className="flex justify-end">
+                    <button onClick={handleCopyExportCode} className="text-xs font-bold text-white bg-emerald-600 px-4 py-1.5 rounded-lg hover:bg-emerald-700 transition">📋 코드 복사</button>
+                  </div>
+                  {exportCopyStatus && <p className="text-xs font-bold text-emerald-700">{exportCopyStatus}</p>}
+                </div>
+              )}
+
+              {showImportBox && (
+                <div className="flex flex-col gap-2 bg-slate-50 border border-gray-100 rounded-xl p-3">
+                  <p className="text-xs font-bold text-gray-500">다른 기기에서 받은 코드를 붙여넣고 "가져오기 적용"을 누르세요. 기존 기록은 지워지지 않고, 새 기록만 추가돼요.</p>
+                  <textarea
+                    value={importCode}
+                    onChange={(e) => setImportCode(e.target.value)}
+                    placeholder="여기에 코드를 붙여넣으세요 (Ctrl+V)"
+                    rows={4}
+                    className="w-full border border-gray-200 rounded-lg p-2.5 text-[11px] font-mono text-gray-600 bg-white outline-none resize-none"
+                  />
+                  <div className="flex justify-end">
+                    <button onClick={handleImport} className="text-xs font-bold text-white bg-blue-600 px-4 py-1.5 rounded-lg hover:bg-blue-700 transition">가져오기 적용</button>
+                  </div>
+                  {importStatus && <p className="text-xs font-bold text-blue-700">{importStatus}</p>}
+                </div>
+              )}
+            </div>
+
             {/* 입력 폼 */}
             <form ref={formRef} onSubmit={handleSubmit} className="scroll-mt-4 bg-white rounded-2xl p-4 md:p-6 shadow-sm border border-gray-100 flex flex-col gap-4">
               <h3 className="font-extrabold text-gray-900 text-sm md:text-base border-b border-gray-50 pb-3">
@@ -684,94 +775,36 @@ export default function JournalPage() {
               </div>
             </div>
 
-            {/* 검색 + 시세 새로고침 */}
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="🔍 종목명, 티커 또는 메모 검색..."
-                className="flex-1 border border-gray-300 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-black font-semibold transition bg-white shadow-sm"
-              />
-              <button
-                onClick={fetchPrices}
-                disabled={priceLoading}
-                className="shrink-0 text-xs font-bold text-gray-600 bg-white border border-gray-300 px-4 rounded-xl hover:bg-gray-50 transition shadow-sm disabled:opacity-50"
-              >
-                {priceLoading ? '⏳' : '↻'} 시세 새로고침
-              </button>
-            </div>
-
-            {/* 표로 복사 / 다른 기기로 옮기기: 모바일에서는 세로로 쌓아서 옆으로 튀어나오지 않게 */}
-            <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2">
-              <button onClick={handleCopyForSheets} className="w-full sm:w-auto text-xs font-bold text-gray-600 bg-white border border-gray-300 px-4 py-2 rounded-xl hover:bg-gray-50 transition shadow-sm">
-                📋 표로 복사
-              </button>
-              <button onClick={handleOpenExport} className="w-full sm:w-auto text-xs font-bold text-gray-600 bg-white border border-gray-300 px-4 py-2 rounded-xl hover:bg-gray-50 transition shadow-sm">
-                ⬆️ 다른 기기로 옮기기 (내보내기)
-              </button>
-              <button onClick={handleOpenImport} className="w-full sm:w-auto text-xs font-bold text-gray-600 bg-white border border-gray-300 px-4 py-2 rounded-xl hover:bg-gray-50 transition shadow-sm">
-                ⬇️ 다른 기기에서 가져오기
-              </button>
-            </div>
-
-            {showTransferPanel && (
-              <div className="bg-white rounded-2xl p-4 md:p-6 shadow-sm border border-gray-100 flex flex-col gap-3">
-                <div className="flex justify-between items-center">
-                  <h3 className="font-extrabold text-gray-900 text-sm md:text-base">
-                    {transferMode === 'export' ? '⬆️ 내보내기 코드' : '⬇️ 가져오기'}
-                  </h3>
-                  <button onClick={() => setShowTransferPanel(false)} className="text-gray-400 hover:text-gray-600 text-xs font-bold">✕ 닫기</button>
+            {/* 검색 + 시세 새로고침 + 표로 복사 */}
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="🔍 종목명, 티커 또는 메모 검색..."
+                  className="w-full sm:flex-1 border border-gray-300 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-black font-semibold transition bg-white shadow-sm"
+                />
+                <div className="grid grid-cols-2 sm:flex gap-2">
+                  <button
+                    onClick={fetchPrices}
+                    disabled={priceLoading}
+                    className="w-full sm:w-auto text-xs font-bold text-gray-600 bg-white border border-gray-300 px-4 py-2.5 sm:py-0 rounded-xl hover:bg-gray-50 transition shadow-sm disabled:opacity-50"
+                  >
+                    {priceLoading ? '⏳' : '↻'} 시세 새로고침
+                  </button>
+                  <button
+                    onClick={handleCopyForSheets}
+                    className="w-full sm:w-auto text-xs font-bold text-white bg-emerald-600 px-4 py-2.5 sm:py-0 rounded-xl hover:bg-emerald-700 transition shadow-sm"
+                  >
+                    📋 표로 복사
+                  </button>
                 </div>
-
-                {transferMode === 'export' ? (
-                  <>
-                    <p className="text-xs text-gray-500 break-keep">
-                      아래 코드를 복사해서, 옮기고 싶은 기기의 매매일지 화면에서 "⬇️ 다른 기기에서 가져오기"에 붙여넣으세요. (총 {entries.length}건)
-                    </p>
-                    <textarea
-                      readOnly
-                      value={exportCode}
-                      onFocus={(e) => e.target.select()}
-                      rows={4}
-                      className="w-full border border-gray-300 rounded-xl p-2.5 text-[10px] font-mono outline-none bg-slate-50 resize-none break-all"
-                    />
-                    <button onClick={handleCopyExportCode} className="self-start bg-black text-white px-4 py-2 rounded-lg font-bold text-xs hover:bg-gray-800 transition shadow-sm">
-                      코드 복사
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <p className="text-xs text-gray-500 break-keep">
-                      다른 기기에서 받은 코드를 아래에 붙여넣으세요. 기존 기록은 지워지지 않고, 새 기록만 추가돼요.
-                    </p>
-                    <textarea
-                      value={importInput}
-                      onChange={(e) => setImportInput(e.target.value)}
-                      rows={4}
-                      placeholder="여기에 코드를 붙여넣으세요"
-                      className="w-full border border-gray-300 rounded-xl p-2.5 text-[10px] font-mono outline-none focus:ring-2 focus:ring-black transition resize-none break-all"
-                    />
-                    <button
-                      onClick={handleApplyImport}
-                      disabled={!importInput.trim()}
-                      className="self-start bg-black text-white px-4 py-2 rounded-lg font-bold text-xs hover:bg-gray-800 transition shadow-sm disabled:opacity-40"
-                    >
-                      가져오기 적용
-                    </button>
-                    {importResult && (
-                      importResult.error ? (
-                        <p className="text-xs text-red-500 font-bold">⚠️ {importResult.error}</p>
-                      ) : (
-                        <p className="text-xs text-emerald-600 font-bold">
-                          ✅ {importResult.added}건 추가했어요{importResult.skipped > 0 ? ` (중복 ${importResult.skipped}건은 건너뜀)` : ''}.
-                        </p>
-                      )
-                    )}
-                  </>
-                )}
               </div>
-            )}
+              {copyStatus && (
+                <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">{copyStatus}</p>
+              )}
+            </div>
 
             {/* 목록: 표 스타일 (한 줄에 최대한 담고, 자리 부족하면 아이디어만 다음 줄로) */}
             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">

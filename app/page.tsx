@@ -266,8 +266,11 @@ function StockTicker() {
   const line2Macros = liveData && liveData.length >= 14 ? liveData.slice(8, 14) : defaultMacros;
 
   // 🔥 사용자님의 100% 오리지널 코드! (화살표, 하단 컬러 바, 우측 정렬 모두 원상 복구)
-  const renderItem = (item, index) => (
-    <div key={index} className="p-3 md:p-4 border-b md:border-b-0 md:border-r border-white flex flex-col justify-between bg-gray-100 hover:bg-gray-200 transition cursor-default">
+  // 타일을 누르면 /chart 로 이동해 캔들·이동평균·거래량 차트를 크게 본다(code 가 있을 때만).
+  // 가격 줄은 flex-wrap: 폭이 좁은 모바일(2열)에서는 등락률이 다음 줄(오른쪽 정렬)로 내려가서 가격이 잘리지 않는다.
+  const renderItem = (item, index) => {
+    const content = (
+      <>
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mb-2 min-w-0">
         <span className="text-xs md:text-sm font-bold text-gray-800 truncate">{item.name}</span>
         {item.ticker && <span className="shrink-0 text-[10px] md:text-xs font-bold text-gray-400">{item.ticker}</span>}
@@ -278,11 +281,11 @@ function StockTicker() {
           </span>
         )}
       </div>
-      <div className="flex justify-between items-end gap-1">
-        <span className="text-sm md:text-base font-extrabold tracking-tighter text-gray-900 leading-none truncate pr-1">
+      <div className="flex flex-wrap justify-between items-end gap-x-1 gap-y-1.5">
+        <span className="text-base font-extrabold tracking-tighter text-gray-900 leading-none whitespace-nowrap pr-1">
           {item.value}<span className="text-[10px] md:text-xs font-normal ml-0.5 text-gray-500">{item.suffix || ''}</span>
         </span>
-        <div className="flex flex-col items-end gap-1 shrink-0">
+        <div className="flex flex-col items-end gap-1 shrink-0 ml-auto">
           <div className="flex items-center gap-0.5 md:gap-1 leading-none">
             {item.primaryLabel && (
               <span className="text-[9px] bg-gray-300 text-gray-600 px-1 rounded font-bold tracking-tighter">{item.primaryLabel}</span>
@@ -307,8 +310,19 @@ function StockTicker() {
       </div>
       {item.spark && <Sparkline data={item.spark} base={item.sparkBase} up={item.isUp} />}
       <div className={`h-1 w-full mt-2 md:mt-3 ${item.isUp === true ? 'bg-pink-600' : item.isUp === false ? 'bg-blue-500' : 'bg-gray-300'}`}></div>
-    </div>
-  );
+      </>
+    );
+    const tileClass = 'p-3 md:p-4 border-b md:border-b-0 md:border-r border-white flex flex-col justify-between bg-gray-100 hover:bg-gray-200 transition';
+    if (!item.code) {
+      return <div key={index} className={`${tileClass} cursor-default`}>{content}</div>;
+    }
+    const href = `/chart?symbol=${encodeURIComponent(item.code)}&name=${encodeURIComponent(item.name || item.code)}`;
+    return (
+      <Link key={index} href={href} title={`${item.name} 차트 보기`} className={`${tileClass} cursor-pointer active:bg-gray-200`}>
+        {content}
+      </Link>
+    );
+  };
 
   return (
     <section className="mb-12 flex flex-col gap-4">
@@ -383,4 +397,4 @@ export default function Home() {
       </main>
     </div>
   );
-}
+}
