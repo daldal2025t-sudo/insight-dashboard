@@ -308,8 +308,12 @@ function StockTicker() {
           )}
         </div>
       </div>
-      {item.spark && <Sparkline data={item.spark} base={item.sparkBase} up={item.isUp} />}
-      <div className={`h-1 w-full mt-2 md:mt-3 ${item.isUp === true ? 'bg-pink-600' : item.isUp === false ? 'bg-blue-500' : 'bg-gray-300'}`}></div>
+      {/* 작은 그래프가 있으면 그래프만, 없을 때(데이터 실패 등)만 예전의 빨강/파랑 바를 보여준다 */}
+      {item.spark ? (
+        <Sparkline data={item.spark} base={item.sparkBase} up={item.isUp} />
+      ) : (
+        <div className={`h-1 w-full mt-2 md:mt-3 ${item.isUp === true ? 'bg-pink-600' : item.isUp === false ? 'bg-blue-500' : 'bg-gray-300'}`}></div>
+      )}
       </>
     );
     const tileClass = 'p-3 md:p-4 border-b md:border-b-0 md:border-r border-white flex flex-col justify-between bg-gray-100 hover:bg-gray-200 transition';
