@@ -260,7 +260,21 @@ export async function GET(request) {
     } catch (e) {
       quoteProbe = { error: String((e && e.message) || e) };
     }
-    return NextResponse.json({ debug: results.filter((r) => r.debug).map((r) => r.debug), quoteProbe, serverTime: new Date().toISOString() });
+    // 진단용 2: quoteSummary 의 price 모듈(오버나이트 필드가 추가된 곳)
+    let summaryProbe = null;
+    try {
+      const { default: YahooFinance } = await import('yahoo-finance2');
+      const yf = new YahooFinance();
+      const s = await yf.quoteSummary('SPY', { modules: ['price'] }, { validateResult: false });
+      const p = (s && s.price) || {};
+      summaryProbe = {
+        keys: Object.keys(p),
+        picked: Object.fromEntries(Object.entries(p).filter(([k]) => /overnight|marketstate|postmarket|premarket|regularMarketPrice|regularMarketTime/i.test(k))),
+      };
+    } catch (e) {
+      summaryProbe = { error: String((e && e.message) || e) };
+    }
+    return NextResponse.json({ debug: results.filter((r) => r.debug).map((r) => r.debug), quoteProbe, summaryProbe, serverTime: new Date().toISOString() });
   }
   return NextResponse.json(results);
 }
