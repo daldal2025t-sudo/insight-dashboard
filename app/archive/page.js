@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import CloudSyncInit from '../components/CloudSyncInit';
 import { saveData } from '../lib/cloudSync';
+import { useChartOverlay, ChartButton } from '../components/ChartOverlay';
 import { PieChart, Pie, Cell, ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend } from 'recharts';
 
 // 섹터 ETF 티커 → 앱 내부 섹터 키
@@ -36,6 +37,8 @@ const fmtSigned = (v, d = 1) => (v == null ? '–' : `${v > 0 ? '+' : ''}${v.toF
 
 export default function ArchivePage() {
   const [activeTab, setActiveTab] = useState('myassets');
+  // ETF 이름을 누르면 지금 탭을 그대로 둔 채 상세 차트를 화면 전체에 띄운다
+  const { openChart, chartOverlay } = useChartOverlay();
   const [masterPool, setMasterPool] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [cyclePhase, setCyclePhase] = useState('mid'); 
@@ -300,7 +303,8 @@ export default function ArchivePage() {
         value: foundData ? foundData.value : '-', change: foundData ? foundData.change : '0.00%', 
         changeAmt: foundData ? foundData.changeAmt : '0', isUp: foundData ? foundData.isUp : null,
         qty: quantities[config.code] || 0,
-        isUS
+        isUS,
+        symbol: foundData ? foundData.symbol : null // 야후 심볼(국내는 360200.KS) — 차트 덮개용
       };
     });
   };
@@ -331,7 +335,8 @@ export default function ArchivePage() {
       value: foundData ? foundData.value : '-', change: foundData ? foundData.change : '0.00%', 
       changeAmt: foundData ? foundData.changeAmt : '0', isUp: foundData ? foundData.isUp : null,
       qty, evalValue, xray: foundData ? foundData.xray : null,
-      isUS
+      isUS,
+      symbol: foundData ? foundData.symbol : null
     };
   });
 
@@ -558,7 +563,7 @@ export default function ArchivePage() {
                     <button onClick={() => handleRemoveStockFromTab(tabKeyForEdit, etf.code)} className="text-gray-300 hover:text-red-500 text-xs font-bold transition shrink-0 p-1">✕</button>
                   )}
                   <div className="flex flex-col justify-center min-w-0 gap-0.5">
-                    <p className="font-bold text-gray-900 text-[11px] md:text-sm leading-tight break-keep">{etf.name}</p>
+                    <ChartButton symbol={etf.symbol} name={etf.name} onOpen={openChart} className="font-bold text-gray-900 text-[11px] md:text-sm leading-tight break-keep">{etf.name}</ChartButton>
                     <p className="text-[9px] md:text-[11px] text-gray-400 font-medium leading-none">ETF {etf.code}</p>
                   </div>
                 </div>
@@ -625,6 +630,7 @@ export default function ArchivePage() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans pb-24">
+      {chartOverlay}
       <header className="max-w-5xl mx-auto mb-8 flex justify-between items-center border-b border-gray-200 pb-6">
         <div><p className="text-blue-600 font-bold text-xs md:text-sm tracking-wider">ETF INVESTING Master</p><h1 className="text-xl md:text-3xl font-extrabold text-gray-900 mt-1">ETF투자</h1></div>
         <div className="flex flex-col items-end gap-2 shrink-0">
@@ -808,7 +814,7 @@ export default function ArchivePage() {
                         )}
                         {sectorMetricRows.map((s) => (
                           <tr key={s.symbol} className={`border-b border-gray-50 last:border-0 ${s.shrinkCandidate ? 'bg-orange-50' : s.expandCandidate ? 'bg-emerald-50' : ''}`}>
-                            <td className="py-2 pr-2 font-bold text-gray-800">{s.label}<span className="block text-[9px] font-semibold text-gray-400">{s.symbol}</span></td>
+                            <td className="py-2 pr-2 font-bold text-gray-800"><ChartButton symbol={s.symbol} name={s.label} onOpen={openChart} className="font-bold text-gray-800">{s.label}</ChartButton><span className="block text-[9px] font-semibold text-gray-400">{s.symbol}</span></td>
                             <td className="py-2 pr-2 text-right font-semibold text-gray-700">{fmtNum(s.oneYearReturn)}%</td>
                             <td className="py-2 pr-2 text-right font-semibold text-gray-700">{fmtNum(s.fiveYearCagr)}%</td>
                             <td className="py-2 pr-2 text-right font-semibold text-gray-700">{fmtNum(s.cagr10y)}%{s.shortPeriodNote && <span className="block text-[9px] font-medium text-gray-400">({s.shortPeriodNote})</span>}</td>
@@ -860,7 +866,7 @@ export default function ArchivePage() {
                       <tbody>
                         {sectorScoreRows.map((r) => (
                           <tr key={r.symbol} className="border-b border-gray-50 last:border-0">
-                            <td className="py-2 pr-2 font-bold text-gray-800">{r.label}</td>
+                            <td className="py-2 pr-2 font-bold text-gray-800"><ChartButton symbol={r.symbol} name={r.label} onOpen={openChart} className="font-bold text-gray-800">{r.label}</ChartButton></td>
                             <td className="py-2 pr-2 text-right font-semibold text-gray-600">{r.gap10 == null ? '-' : `${fmtSigned(r.gap10)}%p`}</td>
                             <td className="py-2 pr-2 text-right font-semibold text-gray-700">{r.gapScore > 0 ? `+${r.gapScore}` : r.gapScore}</td>
                             <td className="py-2 pr-2 text-right font-semibold text-gray-600">{r.cycleReturn == null ? '-' : `${r.cycleReturn}%`}</td>
@@ -1213,4 +1219,4 @@ export default function ArchivePage() {
       </main>
     </div>
   );
-}
+}

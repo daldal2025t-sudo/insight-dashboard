@@ -3,6 +3,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import CloudSyncInit from '../components/CloudSyncInit';
 import { saveData } from '../lib/cloudSync';
+import { useChartOverlay, ChartButton } from '../components/ChartOverlay';
 
 const STORAGE_KEY = 'kijay_trade_journal';
 const SCREENER_KEY = 'kijay_screener_results';
@@ -169,6 +170,8 @@ const CHECKLIST_DATA = [
 
 export default function JournalPage() {
   const [activeTab, setActiveTab] = useState('journal');
+  // 종목 이름을 누르면 지금 탭을 그대로 둔 채 상세 차트를 화면 전체에 띄운다
+  const { openChart, chartOverlay } = useChartOverlay();
 
   // ===== 매매일지 상태 =====
   const [entries, setEntries] = useState([]);
@@ -553,6 +556,7 @@ export default function JournalPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans pb-24">
+      {chartOverlay}
       <header className="max-w-4xl mx-auto mb-8 flex justify-between items-center border-b border-gray-200 pb-6 gap-3">
         <div>
           <p className="text-blue-600 font-bold text-xs md:text-sm tracking-wider">100X STOCKS</p>
@@ -839,7 +843,7 @@ export default function JournalPage() {
                         <div key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 md:px-5 py-3 border-b border-gray-50 last:border-0 hover:bg-slate-50/60 transition">
                           <span className="shrink-0 w-[76px] text-xs font-bold text-gray-400">{entry.buyDate}</span>
                           <span className="shrink-0 max-w-[160px] sm:w-[130px] min-w-0 flex flex-col justify-center">
-                            <span className="truncate font-black text-gray-900 text-sm" title={displayName}>{displayName}</span>
+                            <ChartButton symbol={symbolKey} name={displayName} onOpen={openChart} truncate className="font-black text-gray-900 text-sm">{displayName}</ChartButton>
                             {entry.stockName && entry.symbol && (
                               <span className="text-[9px] text-gray-400 font-semibold truncate">{entry.symbol}</span>
                             )}
@@ -1073,7 +1077,7 @@ export default function JournalPage() {
               <div className="flex flex-wrap gap-2">
                 {(screenerResults[screenerType] || []).map((t) => (
                   <span key={t} className="inline-flex items-center gap-1.5 bg-white border border-gray-300 rounded-full pl-3 pr-2 py-1 text-xs md:text-sm font-black text-gray-800">
-                    {t}
+                    {/^[A-Z0-9.\-^=]+$/.test(t) ? <ChartButton symbol={t} name={t} onOpen={openChart}>{t}</ChartButton> : t}
                     <button onClick={() => handleRemoveScreenerTicker(t)} className="text-gray-400 hover:text-red-500 transition leading-none" aria-label={`${t} 삭제`}>✕</button>
                   </span>
                 ))}
@@ -1119,10 +1123,10 @@ export default function JournalPage() {
 
             {weeklyData && (
               <>
-                <WeeklyDataTable title="주요 지수" rows={weeklyData.indices} showCagr />
-                <WeeklyDataTable title="주요 섹터" rows={weeklyData.sectors} showCagr />
-                <WeeklyDataTable title="S&P500 상위 기업" rows={weeklyData.topCompanies} />
-                <WeeklyDataTable title="월300 투자 공식" rows={weeklyData.monthlyFormula} priceDecimals={0} showCagr />
+                <WeeklyDataTable title="주요 지수" rows={weeklyData.indices} showCagr onOpenChart={openChart} />
+                <WeeklyDataTable title="주요 섹터" rows={weeklyData.sectors} showCagr onOpenChart={openChart} />
+                <WeeklyDataTable title="S&P500 상위 기업" rows={weeklyData.topCompanies} onOpenChart={openChart} />
+                <WeeklyDataTable title="월300 투자 공식" rows={weeklyData.monthlyFormula} priceDecimals={0} showCagr onOpenChart={openChart} />
               </>
             )}
           </div>
@@ -1145,7 +1149,7 @@ function PctCell({ value, note }) {
   );
 }
 
-function WeeklyDataTable({ title, rows, priceDecimals = 2, showCagr = false }) {
+function WeeklyDataTable({ title, rows, priceDecimals = 2, showCagr = false, onOpenChart }) {
   if (!rows || rows.length === 0) return null;
   return (
     <div className="bg-white p-4 md:p-6 rounded-2xl shadow-sm border border-gray-100">
@@ -1170,8 +1174,17 @@ function WeeklyDataTable({ title, rows, priceDecimals = 2, showCagr = false }) {
             {rows.map((r) => (
               <tr key={r.symbol} className="border-b border-gray-50 last:border-0">
                 <td className="py-2 pr-2 font-bold text-gray-800">
-                  {r.label}
-                  <span className="text-gray-400 font-semibold ml-1.5">{r.symbol}</span>
+                  {onOpenChart ? (
+                    <ChartButton symbol={r.symbol} name={r.label} onOpen={onOpenChart} className="font-bold text-gray-800">
+                      {r.label}
+                      <span className="text-gray-400 font-semibold ml-1.5">{r.symbol}</span>
+                    </ChartButton>
+                  ) : (
+                    <>
+                      {r.label}
+                      <span className="text-gray-400 font-semibold ml-1.5">{r.symbol}</span>
+                    </>
+                  )}
                 </td>
                 <td className="py-2 pr-2 text-right font-semibold text-gray-700">
                   {r.price == null ? '-' : r.price.toLocaleString('ko-KR', { minimumFractionDigits: priceDecimals, maximumFractionDigits: priceDecimals })}

@@ -3,6 +3,7 @@ import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import CloudSyncInit from '../components/CloudSyncInit';
 import { saveData } from '../lib/cloudSync';
+import { useChartOverlay, ChartButton } from '../components/ChartOverlay';
 import {
   EARNINGS_TICKERS, TYPE_META, buildEvents, readMyTickers, readUserEvents, readHiddenIds,
   todayKst, toIso, weekdayOf, ddayLabel,
@@ -50,19 +51,12 @@ function formatPubDate(pub) {
   return d.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' });
 }
 
-// 실적 발표 일정을 눌렀을 때: 관련 기사(네이버 뉴스 최신순)를 바로 보여주고, 외부 검색 링크도 함께 제공
-function EarningsNews({ ev, today }) {
+// 네이버 뉴스(최신순) 5건을 버튼을 눌렀을 때만 불러온다 — 실적 기사·경제지표 기사 공용
+function useNewsLoader(query) {
   const [state, setState] = useState({ status: 'idle', items: [], message: '' });
-  const name = ev.name || ev.symbol;
-  const sym = ev.symbol;
-  const naverUrl = `https://search.naver.com/search.naver?where=news&sort=1&query=${encodeURIComponent(`${name} 실적`)}`;
-  const googleUrl = `https://www.google.com/search?tbm=nws&q=${encodeURIComponent(`${sym} earnings results`)}`;
-  const saUrl = `https://stockanalysis.com/stocks/${encodeURIComponent(sym.toLowerCase())}/financials/?p=quarterly`;
-  const notYet = ev.date > today;
-
   const loadNews = () => {
     setState({ status: 'loading', items: [], message: '' });
-    fetch(`/api/news?query=${encodeURIComponent(`${name} 실적`)}&display=5&sort=date`)
+    fetch(`/api/news?query=${encodeURIComponent(query)}&display=5&sort=date`)
       .then((res) => res.json())
       .then((data) => {
         if (Array.isArray(data)) setState({ status: 'done', items: data, message: '' });
@@ -70,8 +64,95 @@ function EarningsNews({ ev, today }) {
       })
       .catch(() => setState({ status: 'error', items: [], message: '기사를 불러오지 못했어요.' }));
   };
+  return [state, loadNews];
+}
 
-  const linkCls = 'rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-bold text-gray-600 hover:bg-gray-50';
+const linkCls = 'rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-bold text-gray-600 hover:bg-gray-50';
+
+function NewsResults({ state }) {
+  return (
+    <>
+      {state.status === 'error' && <p className="text-[11px] text-red-500">{state.message}</p>}
+      {state.status === 'done' && state.items.length === 0 && <p className="text-[11px] text-gray-400">관련 기사를 찾지 못했어요. 위 검색 링크를 이용해 보세요.</p>}
+      {state.status === 'done' && state.items.length > 0 && (
+        <ul className="flex flex-col gap-1 rounded-lg bg-gray-50 p-2">
+          {state.items.map((item, i) => (
+            <li key={`${item.link}-${i}`} className="flex gap-2 text-xs">
+              <span className="shrink-0 text-gray-400">{formatPubDate(item.pubDate)}</span>
+              <a href={item.link} target="_blank" rel="noreferrer" className="font-medium text-gray-800 hover:underline break-words">{cleanText(item.title)}</a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+// FOMC·CPI·고용·PCE·옵션만기 일정을 눌렀을 때의 관련 기사.
+// 검색어: FOMC는 "12월 FOMC"처럼 회의가 열리는 달을 붙여 그 회의 기사를 찾고, 나머지는 지표 이름으로 찾는다.
+// 실적과 달리 발표 전에도 버튼을 보여준다(전망 기사가 유용해서).
+const MONTH_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function macroNewsConfig(ev) {
+  const y = ev.date.slice(0, 4);
+  const m = +ev.date.slice(5, 7);
+  switch (ev.type) {
+    case 'fomc':
+      return {
+        query: `${m}월 FOMC`,
+        google: `FOMC ${MONTH_EN[m - 1]} ${y} rate decision`,
+        extra: { label: '연준 FOMC 일정·성명서 ↗', url: 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm' }
+      };
+    case 'cpi':
+      return { query: '미국 소비자물가 CPI', google: 'US CPI inflation report' };
+    case 'jobs':
+      return { query: '미국 고용보고서 비농업', google: 'nonfarm payrolls jobs report' };
+    case 'pce':
+      return { query: '미국 PCE 물가', google: 'PCE inflation report' };
+    case 'opex':
+      return ev.title.startsWith('네마녀')
+        ? { query: '네마녀의 날', google: 'quadruple witching' }
+        : { query: '옵션 만기일 증시', google: 'options expiration stock market' };
+    default:
+      return null;
+  }
+}
+
+function MacroNews({ ev, today }) {
+  const cfg = macroNewsConfig(ev);
+  const [state, loadNews] = useNewsLoader(cfg ? cfg.query : '');
+  if (!cfg) return null;
+  const notYet = ev.date > today;
+  // 최신순이라, 오래된 일정이면 그 뒤에 나온 다른 회차 기사가 섞일 수 있다
+  const daysAgo = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${ev.date}T00:00:00Z`)) / 86400000);
+  const naverUrl = `https://search.naver.com/search.naver?where=news&sort=1&query=${encodeURIComponent(cfg.query)}`;
+  const googleUrl = `https://www.google.com/search?tbm=nws&q=${encodeURIComponent(cfg.google)}`;
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      {daysAgo > 10 && ev.type !== 'fomc' && (
+        <p className="text-[11px] text-gray-400">최신 기사부터 보여줘서, 지난 일정이면 다른 달 발표 기사가 섞일 수 있어요.</p>
+      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button onClick={loadNews} disabled={state.status === 'loading'} className="rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
+          {state.status === 'loading' ? '불러오는 중…' : notYet ? '📰 전망 기사 보기' : '📰 관련 기사 보기'}
+        </button>
+        <a href={naverUrl} target="_blank" rel="noreferrer" className={linkCls}>네이버 뉴스 ↗</a>
+        <a href={googleUrl} target="_blank" rel="noreferrer" className={linkCls}>구글 뉴스(영문) ↗</a>
+        {cfg.extra && <a href={cfg.extra.url} target="_blank" rel="noreferrer" className={linkCls}>{cfg.extra.label}</a>}
+      </div>
+      <NewsResults state={state} />
+    </div>
+  );
+}
+
+// 실적 발표 일정을 눌렀을 때: 관련 기사(네이버 뉴스 최신순)를 바로 보여주고, 외부 검색 링크도 함께 제공
+function EarningsNews({ ev, today }) {
+  const name = ev.name || ev.symbol;
+  const sym = ev.symbol;
+  const [state, loadNews] = useNewsLoader(`${name} 실적`);
+  const naverUrl = `https://search.naver.com/search.naver?where=news&sort=1&query=${encodeURIComponent(`${name} 실적`)}`;
+  const googleUrl = `https://www.google.com/search?tbm=nws&q=${encodeURIComponent(`${sym} earnings results`)}`;
+  const saUrl = `https://stockanalysis.com/stocks/${encodeURIComponent(sym.toLowerCase())}/financials/?p=quarterly`;
+  const notYet = ev.date > today;
 
   return (
     <div className="mt-2 flex flex-col gap-2">
@@ -90,18 +171,7 @@ function EarningsNews({ ev, today }) {
         <a href={googleUrl} target="_blank" rel="noreferrer" className={linkCls}>구글 뉴스(영문) ↗</a>
         <a href={saUrl} target="_blank" rel="noreferrer" className={linkCls}>분기 실적표 ↗</a>
       </div>
-      {state.status === 'error' && <p className="text-[11px] text-red-500">{state.message}</p>}
-      {state.status === 'done' && state.items.length === 0 && <p className="text-[11px] text-gray-400">관련 기사를 찾지 못했어요. 위 검색 링크를 이용해 보세요.</p>}
-      {state.status === 'done' && state.items.length > 0 && (
-        <ul className="flex flex-col gap-1 rounded-lg bg-gray-50 p-2">
-          {state.items.map((item, i) => (
-            <li key={`${item.link}-${i}`} className="flex gap-2 text-xs">
-              <span className="shrink-0 text-gray-400">{formatPubDate(item.pubDate)}</span>
-              <a href={item.link} target="_blank" rel="noreferrer" className="font-medium text-gray-800 hover:underline break-words">{cleanText(item.title)}</a>
-            </li>
-          ))}
-        </ul>
-      )}
+      <NewsResults state={state} />
     </div>
   );
 }
@@ -109,6 +179,8 @@ function EarningsNews({ ev, today }) {
 export default function CalendarPage() {
   const initialToday = todayKst();
   const [today] = useState(initialToday);
+  // 실적 발표 종목 이름을 누르면 달력을 그대로 둔 채 상세 차트를 띄운다
+  const { openChart, chartOverlay } = useChartOverlay();
   const [ym, setYm] = useState({ y: +initialToday.slice(0, 4), m: +initialToday.slice(5, 7) });
   const [selected, setSelected] = useState(initialToday);
 
@@ -250,6 +322,7 @@ export default function CalendarPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans">
+      {chartOverlay}
       <CloudSyncInit />
       <header className="max-w-6xl mx-auto mb-6 flex justify-between items-center border-b border-gray-200 pb-5">
         <div>
@@ -349,11 +422,20 @@ export default function CalendarPage() {
                     {ev.type === 'mine' ? '★ 내 종목' : TYPE_META[ev.type].label}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold text-gray-900 break-words">{ev.title}{ev.name && ev.name !== ev.symbol ? ` · ${ev.name}` : ''}</p>
+                    <p className="text-sm font-bold text-gray-900 break-words">
+                      {(ev.type === 'earn' || ev.type === 'mine') && ev.symbol ? (
+                        <ChartButton symbol={ev.symbol} name={ev.name || ev.symbol} onOpen={openChart} className="text-sm font-bold text-gray-900">
+                          {ev.title}{ev.name && ev.name !== ev.symbol ? ` · ${ev.name}` : ''}
+                        </ChartButton>
+                      ) : (
+                        <>{ev.title}{ev.name && ev.name !== ev.symbol ? ` · ${ev.name}` : ''}</>
+                      )}
+                    </p>
                     {(ev.sub || kstHint(ev)) && (
                       <p className="text-xs text-gray-500 break-words">{[ev.sub, kstHint(ev)].filter(Boolean).join(' · ')}</p>
                     )}
                     {(ev.type === 'earn' || ev.type === 'mine') && <EarningsNews ev={ev} today={today} />}
+                    {ECON_TYPES.includes(ev.type) && <MacroNews ev={ev} today={today} />}
                   </div>
                   <button onClick={() => removeEvent(ev)} className="shrink-0 text-xs font-bold text-gray-400 hover:text-red-600">
                     {ev.type === 'user' ? '삭제' : '숨기기'}
