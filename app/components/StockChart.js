@@ -119,6 +119,7 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
   const [reloadKey, setReloadKey] = useState(0); // "다시 시도" 버튼용
 
   const containerRef = useRef(null);
+  const areaRef = useRef(null); // 차트 영역(확대·축소 제스처를 브라우저 대신 차트가 받게 할 범위)
   const chartRef = useRef(null);
   const pointsRef = useRef([]); // 기간 계산용 [{ t }]
   const cacheRef = useRef({}); // `${symbol}|${interval}` → 응답 (봉 단위를 왔다 갔다 해도 다시 받지 않게)
@@ -126,6 +127,36 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
   const isRate = symbol === RATE_SYMBOL;
   const periods = isRate ? RATE_PERIODS : PERIODS;
   const period = periods.find((p) => p.key === periodKey) || periods[periods.length - 1];
+
+  // 차트 위에서 두 손가락으로 벌리거나 오므리면 "차트만" 확대·축소되게 한다.
+  // 기본 동작이면 휴대폰 브라우저가 화면 전체를 확대해 버려서, 차트 영역에서만 브라우저 확대를 막는다.
+  //  - CSS touch-action: none (아래 JSX) — 안드로이드 크롬 등
+  //  - 두 손가락 touchstart/touchmove 의 preventDefault — touch-action 을 무시하는 경우 대비
+  //  - gesturestart/change/end 의 preventDefault — iOS 사파리의 핀치 확대
+  //  - Ctrl+휠(노트북 트랙패드 핀치)도 화면 확대 대신 차트가 처리
+  // preventDefault 는 이벤트 전달을 막지 않으므로 차트(lightweight-charts)는 그대로 제스처를 받는다.
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const opts = { passive: false };
+    const stopMultiTouch = (e) => { if (e.touches && e.touches.length > 1) e.preventDefault(); };
+    const stopGesture = (e) => e.preventDefault();
+    const stopCtrlWheel = (e) => { if (e.ctrlKey) e.preventDefault(); };
+    el.addEventListener('touchstart', stopMultiTouch, opts);
+    el.addEventListener('touchmove', stopMultiTouch, opts);
+    el.addEventListener('gesturestart', stopGesture, opts);
+    el.addEventListener('gesturechange', stopGesture, opts);
+    el.addEventListener('gestureend', stopGesture, opts);
+    el.addEventListener('wheel', stopCtrlWheel, opts);
+    return () => {
+      el.removeEventListener('touchstart', stopMultiTouch, opts);
+      el.removeEventListener('touchmove', stopMultiTouch, opts);
+      el.removeEventListener('gesturestart', stopGesture, opts);
+      el.removeEventListener('gesturechange', stopGesture, opts);
+      el.removeEventListener('gestureend', stopGesture, opts);
+      el.removeEventListener('wheel', stopCtrlWheel, opts);
+    };
+  }, []);
 
   // 데이터 받기
   useEffect(() => {
@@ -314,7 +345,7 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
   const rangeText = (lo, hi) => (lo == null || hi == null || lo === hi ? `${(hi ?? lo)?.toFixed(2)}%` : `${lo.toFixed(2)}~${hi.toFixed(2)}%`);
 
   return (
-    <div className="min-h-screen text-gray-100 font-sans" style={{ background: BG }}>
+    <div className="min-h-screen text-gray-100 font-sans" style={{ background: BG, touchAction: 'manipulation' /* 버튼 두 번 탭 시 화면 확대 방지 */ }}>
       <div className="max-w-5xl mx-auto flex flex-col min-h-screen">
         {/* 헤더 */}
         <header className="flex items-center gap-3 px-4 pt-4 pb-3">
@@ -421,7 +452,7 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
         </div>
 
         {/* 차트 */}
-        <div className="relative flex-1 min-h-[380px] h-[62vh] border-y" style={{ borderColor: BORDER }}>
+        <div ref={areaRef} className="relative flex-1 min-h-[380px] h-[62vh] border-y select-none" style={{ borderColor: BORDER, touchAction: 'none' }}>
           <div ref={containerRef} className="absolute inset-0" />
           {loading && (
             <div className="absolute inset-0 flex items-center justify-center text-sm text-gray-400" style={{ background: `${BG}cc` }}>

@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import AuthButton from './components/AuthButton';
 import UpcomingEvents from './components/UpcomingEvents';
+import StockSearch from './components/StockSearch';
 import { getUsSession, getKrSession } from './lib/marketCalendar';
 
 function NewsCard({ category }) {
@@ -358,32 +359,47 @@ function StockTicker() {
   );
 }
 
+// 다른 화면으로 가는 버튼: 넓은 화면(lg 이상)은 상단 오른쪽 둥근 버튼, 휴대폰·태블릿은 화면 아래 고정 탭 바
+const NAV_ITEMS = [
+  { href: '/infinite', icon: '📈', label: '무매&VR', cls: 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:opacity-90' },
+  { href: '/archive', icon: '📚', label: 'ETF투자', cls: 'bg-black hover:bg-gray-800' },
+  { href: '/journal', icon: '📝', label: '100배주', cls: 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-90' },
+  { href: '/calendar', icon: '📅', label: '일정', cls: 'bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-90' }
+];
+
 export default function Home() {
   return (
-    <div className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans">
-      <header className="max-w-7xl mx-auto mb-8 flex justify-between items-center border-b border-gray-200 pb-6">
-        <div>
-          <p className="text-blue-600 font-bold text-sm tracking-wider">NEWS CURATION PLATFORM</p>
-          <h1 className="text-2xl md:text-4xl font-extrabold text-gray-900 mt-1 mb-2">KIJAY Daily Insight</h1>
-          <p className="text-gray-500 text-xs md:text-sm">실시간 경제 및 글로벌 자산 시장의 핵심 지표를 트래킹하는 금융 대시보드입니다.</p>
-        </div>
-        <div className="flex flex-col sm:flex-row gap-2 shrink-0">
-          <Link href="/infinite" className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white px-5 py-2.5 rounded-full font-bold text-xs md:text-sm hover:opacity-90 transition shadow-md flex items-center gap-1">
-            📈 무매&VR →
-          </Link>
-          <Link href="/archive" className="bg-black text-white px-5 py-2.5 rounded-full font-bold text-xs md:text-sm hover:bg-gray-800 transition shadow-md flex items-center gap-1">
-            📚 ETF투자 →
-          </Link>
-          <Link href="/journal" className="bg-gradient-to-r from-emerald-600 to-teal-600 text-white px-5 py-2.5 rounded-full font-bold text-xs md:text-sm hover:opacity-90 transition shadow-md flex items-center gap-1">
-            📝 100배주 →
-          </Link>
-          <Link href="/calendar" className="bg-gradient-to-r from-amber-500 to-orange-500 text-white px-5 py-2.5 rounded-full font-bold text-xs md:text-sm hover:opacity-90 transition shadow-md flex items-center gap-1">
-            📅 일정 →
-          </Link>
-          <AuthButton />
+    <div className="min-h-screen bg-slate-50 p-4 md:p-8 pb-24 lg:pb-8 font-sans">
+      <header className="max-w-7xl mx-auto mb-6 md:mb-8 border-b border-gray-200 pb-4 md:pb-6">
+        {/* 휴대폰: [제목 ··· 계정] / [검색창 전체 폭]   넓은 화면: [제목][검색창][버튼들][계정] */}
+        <div className="flex flex-wrap md:flex-nowrap items-center gap-x-3 gap-y-3 md:gap-4 xl:gap-6">
+          <h1 className="order-1 text-2xl md:text-3xl xl:text-4xl font-extrabold text-gray-900 shrink-0">KIJAY Insight</h1>
+          <StockSearch className="order-3 md:order-2 w-full md:w-auto md:flex-1 md:min-w-[160px] md:max-w-md" />
+          <nav className="hidden lg:flex order-3 gap-2 ml-auto shrink-0">
+            {NAV_ITEMS.map((n) => (
+              <Link key={n.href} href={n.href} className={`${n.cls} text-white px-3.5 xl:px-5 py-2.5 rounded-full font-bold text-sm whitespace-nowrap transition shadow-md flex items-center gap-1`}>
+                {n.icon} {n.label}<span className="hidden xl:inline"> →</span>
+              </Link>
+            ))}
+          </nav>
+          <div className="order-2 md:order-4 ml-auto lg:ml-0 shrink-0">
+            <AuthButton />
+          </div>
         </div>
       </header>
-      
+
+      {/* 휴대폰·태블릿 하단 탭 바 */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-gray-200 pb-[env(safe-area-inset-bottom)]" aria-label="메뉴">
+        <div className="grid grid-cols-4 max-w-xl mx-auto">
+          {NAV_ITEMS.map((n) => (
+            <Link key={n.href} href={n.href} className="flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-bold text-gray-600 hover:text-gray-900 active:bg-gray-100">
+              <span className="text-xl leading-none" aria-hidden="true">{n.icon}</span>
+              {n.label}
+            </Link>
+          ))}
+        </div>
+      </nav>
+
       <main className="max-w-7xl mx-auto">
         <StockTicker />
         <UpcomingEvents />
