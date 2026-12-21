@@ -5,6 +5,7 @@ import {
   EARNINGS_TICKERS, TYPE_META, buildEvents, readMyTickers, readUserEvents, readHiddenIds,
   todayKst, diffDays, weekdayOf, ddayLabel,
 } from '../lib/marketCalendar';
+import { rememberEarnings } from '../lib/earningsHistory';
 
 const BASE_SYMBOLS = EARNINGS_TICKERS.map((t) => t.symbol);
 const DAYS_AHEAD = 14;
@@ -48,10 +49,14 @@ export default function UpcomingEvents() {
     let cancelled = false;
     fetch(`/api/calendar${extraKey ? `?extra=${encodeURIComponent(extraKey)}` : ''}`)
       .then((res) => res.json())
-      .then((data) => { if (!cancelled && Array.isArray(data.earnings)) setEarnings(data.earnings); })
+      .then((data) => {
+        if (cancelled || !Array.isArray(data.earnings)) return;
+        setEarnings(data.earnings);
+        rememberEarnings(data.earnings, today); // 메인만 열어도 실적일을 기록해 둬서, 발표가 지난 뒤에도 달력에 남게 함
+      })
       .catch(() => { /* 실적일을 못 불러와도 경제지표/내 일정은 그대로 보여줌 */ });
     return () => { cancelled = true; };
-  }, [extraKey]);
+  }, [extraKey, today]);
 
   // 일반 일정은 앞으로 2주, 휴장·단축일은 45일 앞까지. 휴장·단축일은 칩 개수 제한에 걸려 잘리지 않게 따로 합친다.
   const { shown, rest } = useMemo(() => {

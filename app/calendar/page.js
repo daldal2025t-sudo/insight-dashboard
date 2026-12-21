@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import CloudSyncInit from '../components/CloudSyncInit';
 import { saveData } from '../lib/cloudSync';
 import { useChartOverlay, ChartButton } from '../components/ChartOverlay';
+import { readEarningsHistory, rememberEarnings, mergeEarningsHistory, EARNINGS_KEEP_DAYS } from '../lib/earningsHistory';
 import {
   EARNINGS_TICKERS, TYPE_META, buildEvents, readMyTickers, readUserEvents, readHiddenIds,
   todayKst, toIso, weekdayOf, ddayLabel,
@@ -184,7 +185,9 @@ export default function CalendarPage() {
   const [ym, setYm] = useState({ y: +initialToday.slice(0, 4), m: +initialToday.slice(5, 7) });
   const [selected, setSelected] = useState(initialToday);
 
+  // 실적 일정 = 서버가 준 "다음 발표일" + 이 기기에 기억해 둔 지난 발표일(최근 EARNINGS_KEEP_DAYS 일)
   const [earnings, setEarnings] = useState([]);
+  const freshEarningsRef = useRef([]); // 마지막으로 서버에서 받은 실적일(클라우드 동기화 후 다시 합칠 때 사용)
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -203,11 +206,13 @@ export default function CalendarPage() {
       setUserEvents(readUserEvents());
       setHiddenIds(readHiddenIds());
       setMyTickers(readMyTickers());
+      // 저장된 실적 기록(지난 일정 포함). 서버 응답 전·실패 시에도 이걸로 보여준다.
+      setEarnings(mergeEarningsHistory(readEarningsHistory(), freshEarningsRef.current, today));
     };
     Promise.resolve().then(load);
     window.addEventListener('cloud-sync-complete', load);
     return () => window.removeEventListener('cloud-sync-complete', load);
-  }, []);
+  }, [today]);
 
   // 메인 화면 "다가오는 일정"에서 누르면 /calendar?date=YYYY-MM-DD 로 와서 그 날짜를 바로 열어줌
   useEffect(() => {
@@ -229,13 +234,14 @@ export default function CalendarPage() {
         const data = await res.json();
         if (cancelled) return;
         if (!res.ok || !Array.isArray(data.earnings)) throw new Error(data.error || 'fail');
-        setEarnings(data.earnings);
+        freshEarningsRef.current = data.earnings;
+        setEarnings(rememberEarnings(data.earnings, today)); // 기록에 합쳐 저장 + 지난 일정 포함 목록
         setLoadError('');
       })
       .catch(() => { if (!cancelled) setLoadError('실적 발표일을 불러오지 못했어요. 경제지표와 내 일정만 표시됩니다.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [extraKey]);
+  }, [extraKey, today]);
 
   const allEvents = useMemo(
     () => buildEvents({ earnings, userEvents, myTickers, hiddenIds }),
@@ -343,6 +349,7 @@ export default function CalendarPage() {
           <span className={`px-3 py-1 rounded-full text-xs font-bold border ${TYPE_META.mine.chip}`}>★ 내 종목 (매매일지·스크리너)</span>
           <span className={`px-3 py-1 rounded-full text-xs font-bold border ${TYPE_META.user.chip}`}>내 일정</span>
           {loading && <span className="text-xs text-gray-400">실적일 불러오는 중…</span>}
+          <span className="text-[11px] text-gray-400">지난 실적 일정은 발표 후 {EARNINGS_KEEP_DAYS}일 동안 남아 있어요</span>
         </div>
         {loadError && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{loadError}</p>}
 

@@ -15,6 +15,7 @@ export const SYNC_KEYS = [
   'kijay_custom_etfs',        // ETF투자: 직접 추가한 티커
   'kijay_calendar_events',    // 달력: 내가 추가한 일정
   'kijay_calendar_hidden',    // 달력: 내가 숨긴(삭제한) 자동 일정 id
+  'kijay_earnings_history',   // 달력: 지난 실적 발표일 기록(lib/earningsHistory.js)
 ];
 const SYNCED_FLAG = 'kijay_cloud_synced_uid'; // 이 기기에서 해당 계정과 첫 병합을 끝냈는지 표시
 
@@ -60,6 +61,12 @@ function mergeFirst(key, localStr, cloudStr) {
   if ((key === 'kijay_custom_etfs' || key === 'kijay_calendar_hidden') && Array.isArray(local) && Array.isArray(cloud)) {
     return JSON.stringify([...new Set([...cloud, ...local])]);
   }
+  if (key === 'kijay_earnings_history' && Array.isArray(local) && Array.isArray(cloud)) {
+    // 종목+날짜 기준 합집합(같은 항목은 이 기기 값 우선). 오래된 항목 정리는 달력 화면이 저장할 때 한다.
+    const byKey = new Map();
+    [...cloud, ...local].forEach((e) => { if (e && e.symbol && e.date) byKey.set(`${e.symbol}|${e.date}`, e); });
+    return JSON.stringify([...byKey.values()]);
+  }
   if (key === 'kijay_calendar_events' && Array.isArray(local) && Array.isArray(cloud)) {
     const ids = new Set(cloud.map((e) => e && e.id));
     return JSON.stringify([...cloud, ...local.filter((e) => e && !ids.has(e.id))]);
@@ -90,6 +97,7 @@ async function syncOnLogin(user) {
       if (cloudStr == null) result = localStr;                         // 클라우드에 없으면 이 기기 기록을 올림
       else if (localStr == null) result = cloudStr;                    // 이 기기에 없으면 클라우드 기록을 내려받음
       else if (isFirstOnThisDevice) result = mergeFirst(key, localStr, cloudStr);
+      else if (key === 'kijay_earnings_history') result = mergeFirst(key, localStr, cloudStr); // 지운 항목 개념이 없는 기록이라 항상 합침
       else result = cloudStr;                                          // 이미 연결된 기기: 클라우드 기준(다른 기기에서 지운 항목이 되살아나지 않게)
       if (result != null && result !== cloudStr) toPush[key] = result;
       if (result != null && result !== localStr) { localStorage.setItem(key, result); localChanged = true; }
