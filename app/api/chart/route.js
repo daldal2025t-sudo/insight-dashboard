@@ -7,6 +7,7 @@
 // 화면의 기간 버튼(오늘/1주/…/5년)은 "보이는 구간"만 바꾼다 → 받아 둔 범위 안에서는 자유롭게 끌어서 볼 수 있다.
 import { NextResponse } from 'next/server';
 import { FED_RATE_SYMBOL, getFedRateHistory, summarizeFedRate } from '../../lib/fedRate';
+import { findEconSeries, getEconRows, summarizeEcon } from '../../lib/econ';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,6 +56,18 @@ export async function GET(request) {
     } catch (e) {
       console.error('chart: NY Fed history failed', e);
       return NextResponse.json({ error: '뉴욕연준 기준금리 데이터를 불러오지 못했습니다.' }, { status: 502 });
+    }
+  }
+
+  // ===== 미국 경제지표(ECON_*): FRED 이력 =====
+  const econ = findEconSeries(symbol);
+  if (econ) {
+    try {
+      const rows = await getEconRows(econ);
+      return NextResponse.json({ kind: 'econ', symbol, suffix: econ.suffix, deltaUnit: econ.deltaUnit, digits: econ.digits, quarterly: Boolean(econ.quarterly), desc: econ.desc, summary: summarizeEcon(econ, rows), rows });
+    } catch (e) {
+      console.error('chart: FRED failed', e?.message);
+      return NextResponse.json({ error: '경제지표 이력을 불러오지 못했습니다.' }, { status: 502 });
     }
   }
 

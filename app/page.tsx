@@ -4,6 +4,9 @@ import Link from 'next/link';
 import AuthButton from './components/AuthButton';
 import UpcomingEvents from './components/UpcomingEvents';
 import StockSearch from './components/StockSearch';
+import Sparkline from './components/Sparkline';
+import EconIndicators from './components/EconIndicators';
+import MarketNews from './components/MarketNews';
 import { getUsSession, getKrSession } from './lib/marketCalendar';
 
 // 뉴스 카드: 자주 보는 것만 펼쳐 두고, 나머지는 "뉴스 더보기"를 눌러야 불러온다(열기 전에는 기사 요청도 안 함)
@@ -177,29 +180,6 @@ function QuickLinksSection() {
         {showMore ? '해외주식 기사 사이트 접기 ▴' : '해외주식 기사 사이트 더보기 (+5) ▾'}
       </button>
     </section>
-  );
-}
-
-// 작은 등락 그래프(스파크라인): 오늘 흐름을 선으로, 전일 종가는 점선으로 표시. 상승=분홍, 하락=파랑.
-function Sparkline({ data, base, up }) {
-  if (!Array.isArray(data) || data.length < 2) return null;
-  const w = 100;
-  const h = 30;
-  const pad = 3;
-  const hasBase = typeof base === 'number' && isFinite(base);
-  const min = Math.min(...data, ...(hasBase ? [base] : []));
-  const max = Math.max(...data, ...(hasBase ? [base] : []));
-  const span = max - min || 1;
-  const x = (i) => (i / (data.length - 1)) * w;
-  const y = (v) => h - pad - ((v - min) / span) * (h - pad * 2);
-  const line = data.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  const color = up === true ? '#db2777' : up === false ? '#3b82f6' : '#9ca3af';
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="w-full h-7 mt-2" aria-hidden="true">
-      {hasBase && <line x1="0" x2={w} y1={y(base)} y2={y(base)} stroke="#d1d5db" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />}
-      <polygon points={`0,${h} ${line} ${w},${h}`} fill={color} fillOpacity="0.10" />
-      <polyline points={line} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-    </svg>
   );
 }
 
@@ -426,7 +406,9 @@ export default function Home() {
 
       <main className="max-w-7xl mx-auto">
         <StockTicker />
+        <EconIndicators />
         <UpcomingEvents />
+        <MarketNews />
         <QuickLinksSection />
 
         <NewsSection />

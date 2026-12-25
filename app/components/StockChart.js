@@ -19,6 +19,7 @@ const BORDER = '#2f3138';
 const KST_OFFSET = 9 * 3600; // 분봉의 시각은 한국시간으로 보여준다
 
 const RATE_SYMBOL = 'FED_FUNDS_RATE';
+const isEconSymbol = (s) => String(s || '').startsWith('ECON_'); // 미국 경제지표(lib/econ.js): 선 그래프 하나
 
 const INTRADAY = [
   { key: '1m', label: '1분' },
@@ -110,7 +111,7 @@ const periodStartIndex = (points, period, { intraday, gmtoffset }) => {
 // 종목이 바뀌면 상태를 처음부터 다시 잡도록 부모에서 key={symbol} 로 렌더링할 것.
 export default function StockChart({ symbol, name, onBack, showHome = false }) {
   const [interval, setInterval_] = useState('1d');
-  const [periodKey, setPeriodKey] = useState(symbol === RATE_SYMBOL ? '5y' : '1y');
+  const [periodKey, setPeriodKey] = useState(symbol === RATE_SYMBOL ? '5y' : isEconSymbol(symbol) ? '10y' : '1y');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -124,7 +125,8 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
   const pointsRef = useRef([]); // 기간 계산용 [{ t }]
   const cacheRef = useRef({}); // `${symbol}|${interval}` → 응답 (봉 단위를 왔다 갔다 해도 다시 받지 않게)
 
-  const isRate = symbol === RATE_SYMBOL;
+  const isEcon = isEconSymbol(symbol);
+  const isRate = symbol === RATE_SYMBOL || isEcon; // 봉 단위가 없는 이력형 차트(기준금리·경제지표)
   const periods = isRate ? RATE_PERIODS : PERIODS;
   const period = periods.find((p) => p.key === periodKey) || periods[periods.length - 1];
 
@@ -175,7 +177,7 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
       .then((res) => res.json())
       .then((json) => {
         if (cancelled) return;
-        if (json && (json.kind === 'ohlc' || json.kind === 'rate')) {
+        if (json && (json.kind === 'ohlc' || json.kind === 'rate' || json.kind === 'econ')) {
           cacheRef.current[key] = json;
           setData(json);
         } else {
@@ -286,6 +288,23 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
           const i = param?.time !== undefined ? indexByTime.get(String(param.time)) : undefined;
           setHover(i === undefined ? { kind: 'ohlc', ...last, isLast: true } : { kind: 'ohlc', ...describe(i) });
         });
+      } else if (data.kind === 'econ') {
+        const rows = data.rows;
+        pointsRef.current = rows.map((r) => ({ t: Date.parse(`${r.d}T00:00:00Z`) / 1000 }));
+        const line = chart.addSeries(lw.LineSeries, {
+          color: '#60a5fa', lineWidth: 2, priceLineVisible: false,
+          priceFormat: { type: 'custom', formatter: (p) => `${p.toFixed(data.digits)}${data.suffix}`, minMove: 0.01 }
+        });
+        line.setData(rows.map((r) => ({ time: r.d, value: r.v })));
+        line.createPriceLine({ price: 0, color: '#4b5563', lineWidth: 1, lineStyle: lw.LineStyle.Dotted, axisLabelVisible: false });
+        const byDate = new Map(rows.map((r) => [r.d, r]));
+        const lastRow = rows[rows.length - 1];
+        setHover({ kind: 'econ', ...lastRow });
+        chart.subscribeCrosshairMove((param) => {
+          const t = param?.time;
+          const key = typeof t === 'string' ? t : t && typeof t === 'object' ? `${t.year}-${pad2(t.month)}-${pad2(t.day)}` : null;
+          setHover({ kind: 'econ', ...((key && byDate.get(key)) || lastRow) });
+        });
       } else {
         // 기준금리: 목표범위 상단/하단(계단선) + EFFR
         const rows = data.rows;
@@ -342,6 +361,7 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
   const sign = (v) => (v > 0 ? '+' : '');
   const intradayLabel = INTRADAY.find((x) => x.key === interval)?.label;
   const rateSummary = data?.kind === 'rate' ? data.summary : null;
+  const econSummary = data?.kind === 'econ' ? data.summary : null;
   const rangeText = (lo, hi) => (lo == null || hi == null || lo === hi ? `${(hi ?? lo)?.toFixed(2)}%` : `${lo.toFixed(2)}~${hi.toFixed(2)}%`);
 
   return (
@@ -376,6 +396,15 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
                 <span className="font-bold">{rangeText(rateSummary.lo, rateSummary.hi)}</span>
                 <span className={`text-xs font-bold ${upDownClass(rateSummary.delta)}`}>
                   직전 발표 대비 {sign(rateSummary.delta)}{rateSummary.delta.toFixed(2)}%p
+                </span>
+              </div>
+            )}
+            {econSummary && (
+              <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
+                <span className="font-bold">{econSummary.value.toFixed(data.digits)}{data.suffix}</span>
+                <span className="text-xs text-gray-400">{econSummary.period} 기준</span>
+                <span className={`text-xs font-bold ${upDownClass(econSummary.delta)}`}>
+                  직전({econSummary.prev.toFixed(data.digits)}{data.suffix}) 대비 {sign(econSummary.delta)}{econSummary.delta.toFixed(data.digits)}{data.deltaUnit}
                 </span>
               </div>
             )}
@@ -442,6 +471,13 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
               </div>
             </>
           )}
+          {hover && hover.kind === 'econ' && data?.kind === 'econ' && (
+            <div className="flex flex-wrap gap-x-3">
+              <span className="text-gray-400">{hover.d.slice(0, 4)}년 {data.quarterly ? `${Math.floor((Number(hover.d.slice(5, 7)) - 1) / 3) + 1}분기` : `${Number(hover.d.slice(5, 7))}월`}</span>
+              <span><b className="text-blue-300">{hover.v.toFixed(data.digits)}{data.suffix}</b></span>
+              <span className="text-gray-500">{data.desc}</span>
+            </div>
+          )}
           {hover && hover.kind === 'rate' && (
             <div className="flex flex-wrap gap-x-3">
               <span className="text-gray-400">{fmtTime(hover.d)}</span>
@@ -486,7 +522,9 @@ export default function StockChart({ symbol, name, onBack, showHome = false }) {
         </div>
 
         <p className="px-4 pb-6 text-[11px] text-gray-500 leading-relaxed">
-          {isRate
+          {isEcon
+            ? '출처: 세인트루이스 연은 FRED. 이미 발표된 값도 나중에 수정될 수 있어요. 두 손가락으로 확대·축소, 좌우로 끌어서 지난 구간을 볼 수 있어요.'
+            : isRate
             ? '출처: 뉴욕연준(NY Fed) — FOMC 목표범위와 실효연방기금금리(EFFR), 2000년 7월부터. EFFR은 미국 영업일마다 전일 값이 발표돼요. 2008년 12월 이전은 목표가 단일 금리라 상단·하단이 같아요.'
             : `출처: Yahoo Finance${data?.kind === 'ohlc' && isIntraday(data.interval) ? ' · 분봉 시각은 한국시간, 장전·장후 포함' : ''}. 두 손가락으로 확대·축소, 좌우로 끌어서 지난 구간을 볼 수 있어요. 분봉은 1분봉 약 5일, 5·15분봉 약 1개월, 1시간봉 약 1년까지만 제공돼요.`}
         </p>
