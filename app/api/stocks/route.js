@@ -60,12 +60,13 @@ export async function GET(request) {
     { code: '^KS11', spotCode: '^KS11', name: 'KOSPI', type: 'index' },
     { code: '^KQ11', spotCode: '^KQ11', name: 'KOSDAQ', type: 'index' },
 
-    { code: 'KRW=X', name: '원/달러 환율', suffix: '원', type: 'macro' },
+    // spark24h: 24시간 거래되는 항목은 작은 그래프를 "오늘"이 아니라 "최근 24시간"으로 그린다(아침에도 그래프가 꽉 차게)
+    { code: 'KRW=X', name: '원/달러 환율', suffix: '원', type: 'macro', spark24h: true },
     { code: '^TNX', name: '미국 10년물 국채금리', suffix: '%', type: 'macro' },
-    { code: 'CL=F', name: 'WTI 원유', suffix: '달러', type: 'macro' },
+    { code: 'CL=F', name: 'WTI 원유', suffix: '달러', type: 'macro', spark24h: true },
     { code: 'FED_FUNDS_RATE', name: '미국 기준금리', type: 'rate' },
     { code: 'GLD', name: '금', type: 'etf' },
-    { code: 'BTC-USD', name: '비트코인', type: 'macro' }
+    { code: 'BTC-USD', name: '비트코인', type: 'macro', spark24h: true }
   ];
 
   const fetchOptions = {
@@ -94,6 +95,25 @@ export async function GET(request) {
   };
 
   const fetchChartMeta = async (code, includePrePost = false) => (await fetchChart(code, includePrePost)).meta;
+
+  // 작은 그래프용 "최근 24시간" 종가(5분봉). range=5d 로 넉넉히 받아 마지막 체결 시점부터 24시간을 자른다
+  // (주말처럼 거래가 쉬는 동안에는 마지막 거래 24시간이 그려진다). 가격·등락률 계산에는 쓰지 않는다.
+  const fetchLast24hCloses = async (code) => {
+    const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(code)}?interval=5m&range=5d`;
+    const res = await fetch(url, fetchOptions);
+    if (!res.ok) throw new Error(`24h chart fetch failed for ${code}`);
+    const data = await res.json();
+    const result = data?.chart?.result?.[0];
+    const ts = result?.timestamp || [];
+    const closes = result?.indicators?.quote?.[0]?.close || [];
+    const pts = [];
+    for (let i = 0; i < ts.length; i++) {
+      if (closes[i] != null && isFinite(closes[i])) pts.push({ t: ts[i], c: closes[i] });
+    }
+    if (pts.length === 0) throw new Error(`No 24h data for ${code}`);
+    const from = pts[pts.length - 1].t - 24 * 60 * 60;
+    return pts.filter((p) => p.t >= from).map((p) => p.c);
+  };
 
   // 미국 기준금리 — 1순위: 뉴욕연준 공식 데이터(FOMC 목표범위 + 실효금리 EFFR, app/lib/fedRate.js).
   // 2순위(뉴욕연준이 막히거나 실패할 때만): Yahoo Finance의 13주 국채금리(^IRX, 기준금리와
@@ -135,8 +155,10 @@ export async function GET(request) {
     try {
       const { rows } = await getFedRateHistory();
       const s = summarizeFedRate(rows);
-      // 메인 타일에는 목표범위 "상단"만 보여준다(하단·실효금리는 /chart 상세 화면에서). 그래프도 최근 약 1년치 상단 추이.
-      const spark = downsample(rows.slice(-260).map((r) => r.hi ?? r.effr));
+      // 메인 타일에는 목표범위 "상단"만 보여준다(하단·실효금리는 /chart 상세 화면에서). 그래프는 최근 3년치 상단 추이.
+      const last = rows[rows.length - 1];
+      const from3y = `${Number(last.d.slice(0, 4)) - 3}${last.d.slice(4)}`;
+      const spark = downsample(rows.filter((r) => r.d >= from3y).map((r) => r.hi ?? r.effr), 72);
       return {
         code: 'FED_FUNDS_RATE',
         name: '미국 기준금리',
@@ -295,7 +317,15 @@ export async function GET(request) {
 
       const displayValue = price > 0 ? (item.code === 'BTC-USD' ? price.toLocaleString('en-US', { maximumFractionDigits: 0 }) : price.toLocaleString('en-US', { maximumFractionDigits: 2 })) : '-';
       
-      const spark = downsample(bars.map((b) => b.c));
+      // 작은 그래프: 기본은 오늘(가장 최근 거래일) 1분봉, spark24h 항목은 최근 24시간 5분봉
+      let sparkValues = bars.map((b) => b.c);
+      if (item.spark24h) {
+        try {
+          const last24h = await fetchLast24hCloses(item.code);
+          if (last24h.length >= 2) sparkValues = last24h;
+        } catch { /* 실패하면 오늘 1분봉으로 그린다 */ }
+      }
+      const spark = downsample(sparkValues);
       const isEtf = item.type === 'etf';
       // 장후·오버나이트에는 보조 줄에 "정규장" 등락률을 보여주고, 아니면 기존처럼 현물 등락률을 보여준다
       const showRegular = isEtf && regularChangeStr !== null;

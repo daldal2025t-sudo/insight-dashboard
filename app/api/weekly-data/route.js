@@ -46,6 +46,9 @@ const TOP_COMPANY_LIST = [
   { symbol: 'V', label: '비자' },
   { symbol: 'XOM', label: '엑슨모빌' },
   { symbol: 'JNJ', label: '존슨앤존슨' },
+  // 2026년 상장 대형주(상장 전 기간의 수익률은 '-'로 표시됨)
+  { symbol: 'SPCX', label: '스페이스X' }, // 2026-06-12 나스닥 상장
+  { symbol: 'ANT', label: '앤트로픽' }, // 2026-11-19 나스닥 상장
 ];
 
 // "월300 투자 공식" - 국내 상장된 미국지수 추종 ETF (원화, KRX)
@@ -199,7 +202,8 @@ async function computeWeeklyDataRaw() {
   return { indices, sectors, topCompanies, monthlyFormula, updatedAt: new Date().toISOString() };
 }
 
-const getWeeklyData = unstable_cache(computeWeeklyDataRaw, ['weekly-data-v4'], {
+// 종목 목록을 바꾸면 키 버전을 올려서, 다음 토요일 크론을 기다리지 않고 바로 새로 계산되게 한다.
+const getWeeklyData = unstable_cache(computeWeeklyDataRaw, ['weekly-data-v5'], {
   tags: [CACHE_TAG],
   revalidate: FALLBACK_REVALIDATE_SECONDS,
 });

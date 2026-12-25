@@ -6,6 +6,30 @@ import UpcomingEvents from './components/UpcomingEvents';
 import StockSearch from './components/StockSearch';
 import { getUsSession, getKrSession } from './lib/marketCalendar';
 
+// 뉴스 카드: 자주 보는 것만 펼쳐 두고, 나머지는 "뉴스 더보기"를 눌러야 불러온다(열기 전에는 기사 요청도 안 함)
+const MAIN_NEWS = ['해외증시', '부동산'];
+const MORE_NEWS = ['경제', '금융', '기업', '사회', '국제'];
+
+function NewsSection() {
+  const [showMore, setShowMore] = useState(false);
+  return (
+    <section className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {MAIN_NEWS.map((c) => <NewsCard key={c} category={c} />)}
+        {showMore && MORE_NEWS.map((c) => <NewsCard key={c} category={c} />)}
+      </div>
+      <button
+        type="button"
+        onClick={() => setShowMore((v) => !v)}
+        aria-expanded={showMore}
+        className="self-center bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold text-sm px-5 py-2.5 rounded-full shadow-sm transition"
+      >
+        {showMore ? '뉴스 접기 ▴' : `뉴스 더보기 (${MORE_NEWS.join('·')}) ▾`}
+      </button>
+    </section>
+  );
+}
+
 function NewsCard({ category }) {
   const [news, setNews] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -405,15 +429,7 @@ export default function Home() {
         <UpcomingEvents />
         <QuickLinksSection />
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          <NewsCard category="해외증시" />
-          <NewsCard category="경제" />
-          <NewsCard category="금융" />
-          <NewsCard category="기업" />
-          <NewsCard category="부동산" />
-          <NewsCard category="사회" />
-          <NewsCard category="국제" />
-        </div>
+        <NewsSection />
       </main>
     </div>
   );
